@@ -251,6 +251,9 @@ fn process(runtime: &Runtime, system: &AXUIElement, event: Notice) {
     let action = runtime.plan(snapshot);
     if action.is_empty() {
         if snapshot.trigger == Trigger::Boundary {
+            if runtime.can_reject(snapshot) && event.current(runtime) {
+                gestures::ESC.arm(event.app.pid, event.revision);
+            }
             report("Поле доступно, замена не потребовалась");
         }
         return;
@@ -295,4 +298,10 @@ fn process(runtime: &Runtime, system: &AXUIElement, event: Notice) {
         }
     }
     runtime.applied(&action);
+    if matches!(action.change, super::Change::Auto | super::Change::Typo)
+        && event.current(runtime)
+        && runtime.allowed(app, Trigger::Reject)
+    {
+        gestures::ESC.arm(event.app.pid, event.revision);
+    }
 }

@@ -42,6 +42,7 @@ pub struct App {
     copied: Option<Instant>,
     word: String,
     replacement: String,
+    editing: Option<String>,
     filter: String,
     program: String,
     mode: Mode,
@@ -89,6 +90,7 @@ impl App {
             copied: None,
             word: String::new(),
             replacement: String::new(),
+            editing: None,
             filter: String::new(),
             program: String::new(),
             mode: Mode::Manual,
@@ -318,8 +320,10 @@ impl eframe::App for App {
         if cfg != old {
             self.rt.update(|current| {
                 // An edit can finish on the worker while this frame is drawn.
-                cfg.words
-                    .extend(current.words.difference(&old.words).cloned());
+                for key in current.words.difference(&old.words) {
+                    cfg.replacements.remove(key);
+                    cfg.words.insert(key.clone());
+                }
                 if old.automatic == cfg.automatic {
                     cfg.automatic = current.automatic;
                 }

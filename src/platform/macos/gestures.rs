@@ -19,6 +19,7 @@ use std::sync::{
 use std::time::Instant;
 
 pub(super) const OWN_EDIT: i64 = 0x5457_494e_4544_4954;
+pub(super) static ESC: crate::platform::EscapeGate<i32> = crate::platform::EscapeGate::new();
 static REVISION: AtomicU64 = AtomicU64::new(0);
 thread_local! {
     static LISTENER: RefCell<Option<Listener>> = const { RefCell::new(None) };
@@ -98,12 +99,12 @@ impl Drop for Listener {
 }
 
 impl Listener {
-    fn observe(&mut self, kind: Kind, event: &CGEvent, main: MainThreadMarker) {
+    fn observe(&mut self, kind: Kind, event: &CGEvent, main: MainThreadMarker) -> bool {
         if kind == Kind::KeyDown
             && CGEvent::integer_value_field(Some(event), CGEventField::EventSourceUserData)
                 == OWN_EDIT
         {
-            return;
+            return false;
         }
         if kind != Kind::FlagsChanged {
             REVISION.fetch_add(1, Ordering::Release);
@@ -114,17 +115,17 @@ impl Listener {
             || source::secure_input()
         {
             self.shifts.cancel();
-            return;
+            return false;
         }
         let Some(app) = frontmost(main) else {
             self.shifts.cancel();
-            return;
+            return false;
         };
         let target =
             CGEvent::integer_value_field(Some(event), CGEventField::EventTargetUnixProcessID);
         if target > 0 && target != i64::from(app.pid) {
             self.shifts.cancel();
-            return;
+            return false;
         }
         let code = CGEvent::integer_value_field(Some(event), CGEventField::KeyboardEventKeycode);
         let flags = CGEvent::flags(Some(event));
@@ -141,7 +142,7 @@ impl Listener {
             {
                 CGEvent::set_flags(Some(event), flags | Flags::MaskAlternate | Flags::MaskShift);
             }
-            return;
+            return false;
         }
         let trigger = if kind == Kind::FlagsChanged {
             let bit = match code {
@@ -149,7 +150,7 @@ impl Listener {
                 60 => 2,
                 _ => {
                     self.shifts.cancel();
-                    return;
+                    return false;
                 }
             };
             let ms = CGEvent::timestamp(Some(event)) / 1_000_000;
@@ -165,6 +166,15 @@ impl Listener {
                     Some(Trigger::Convert)
                 } // F15 (Pause on extended keyboards)
                 _ if flags.contains(Flags::MaskSecondaryFn) => None,
+                53 if !flags.contains(Flags::MaskShift)
+                    && CGEvent::integer_value_field(
+                        Some(event),
+                        CGEventField::KeyboardEventAutorepeat,
+                    ) == 0
+                    && ESC.take(&app.pid, revision()) =>
+                {
+                    Some(Trigger::Reject)
+                }
                 49 => Some(Trigger::Boundary),
                 51 => Some(Trigger::Erase),
                 0..=35 | 37..=47 | 50 | 65 | 67 | 69 | 75 | 78 | 81..=89 | 91 | 92 => {
@@ -177,13 +187,18 @@ impl Listener {
             if kind == Kind::FlagsChanged {
                 REVISION.fetch_add(1, Ordering::Release);
             }
-            let _ = self.sender.try_send(Notice {
-                app,
-                trigger,
-                at: Instant::now(),
-                revision: revision(),
-            });
+            return self
+                .sender
+                .try_send(Notice {
+                    app,
+                    trigger,
+                    at: Instant::now(),
+                    revision: revision(),
+                })
+                .is_ok()
+                && trigger == Trigger::Reject;
         }
+        false
     }
 }
 
@@ -193,6 +208,7 @@ unsafe extern "C-unwind" fn callback(
     event: NonNull<CGEvent>,
     _: *mut c_void,
 ) -> *mut CGEvent {
+    let mut used = false;
     LISTENER.with(|slot| {
         let Ok(mut slot) = slot.try_borrow_mut() else {
             return;
@@ -209,10 +225,14 @@ unsafe extern "C-unwind" fn callback(
             CGEvent::tap_enable(&listener.port, true);
         } else if let Some(main) = MainThreadMarker::new() {
             // Quartz owns the event for the duration of this callback.
-            listener.observe(kind, unsafe { event.as_ref() }, main);
+            used = listener.observe(kind, unsafe { event.as_ref() }, main);
         }
     });
-    event.as_ptr()
+    if used {
+        ptr::null_mut()
+    } else {
+        event.as_ptr()
+    }
 }
 
 pub(super) fn configure(
@@ -246,7 +266,7 @@ pub(super) fn configure(
         .into_iter()
         .fold(0u64, |bits, kind| bits | (1 << kind.0));
         // No callback pointer to application data escapes its lifetime.
-        // The only modified event is Cmd+V when the user explicitly opts in.
+        // Esc can be consumed for a pending correction. Paste formatting is opt-in.
         let Some(port) = (unsafe {
             CGEvent::tap_create(
                 CGEventTapLocation::AnnotatedSessionEventTap,

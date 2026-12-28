@@ -259,6 +259,12 @@ fn work(automation: &IUIAutomation2, receiver: Receiver<Notice>, runtime: &Runti
         }
         let action = runtime.plan(snapshot);
         if action.is_empty() {
+            if snapshot.trigger == Trigger::Boundary
+                && runtime.can_reject(snapshot)
+                && event.current()
+            {
+                gestures::ESC.arm(target, event.revision);
+            }
             continue;
         }
         let new_layout = if let Some(next) = action.layout.filter(|l| *l != layout) {
@@ -287,9 +293,16 @@ fn work(automation: &IUIAutomation2, receiver: Receiver<Notice>, runtime: &Runti
         }
         if let Some(keyboard) = new_layout
             && (!valid() || !target.request(keyboard))
+            && action.delete == 0
         {
             continue;
         }
         runtime.applied(&action);
+        if matches!(action.change, super::Change::Auto | super::Change::Typo)
+            && event.current()
+            && runtime.allowed(&app, Trigger::Reject)
+        {
+            gestures::ESC.arm(target, event.revision);
+        }
     }
 }

@@ -131,13 +131,19 @@ impl Runtime {
         });
         let (action, learned) = engine.plan(snapshot, config, ru);
         if let Some(word) = learned
-            && config.words.insert(word)
+            && config.words.insert(word.clone())
         {
+            config.replacements.remove(&word);
             status.revision += 1;
             drop(session);
             self.wake();
         }
         action
+    }
+
+    pub(crate) fn can_reject(&self, s: Snapshot<'_>) -> bool {
+        let session = self.lock();
+        session.config.allows(s.app, Trigger::Reject) && session.engine.can_reject(s)
     }
 
     pub fn applied(&self, action: &Action) {
@@ -148,6 +154,16 @@ impl Runtime {
         session.engine.applied(action);
         let sound = match action.change {
             Change::None => Sound::Silent,
+            Change::Reject => {
+                let key = action.insert.trim_end().to_lowercase();
+                if !key.is_empty() {
+                    session.config.replacements.remove(&key);
+                    session.config.words.insert(key);
+                    session.status.revision += 1;
+                }
+                session.status.counts.manual += 1;
+                Sound::Silent
+            }
             Change::Typo => {
                 session.status.counts.spelling += 1;
                 session.config.typo_sound

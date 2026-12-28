@@ -359,3 +359,137 @@ fn character_backoff_waits_for_a_boundary_and_honors_exceptions() {
             .is_empty()
     );
 }
+
+#[test]
+fn rejection_commits_only_after_editor_success_and_survives_restart() {
+    use crate::{config, runtime::Runtime};
+    let rules = Rules::bundled();
+    for (raw, layout) in [
+        ("ghbdtn", Layout::En),
+        ("ВОт", Layout::Ru),
+        ("Z nen", Layout::En),
+        ("--", Layout::Ru),
+        ("опечтака", Layout::Ru),
+        ("аюграм", Layout::RuMac),
+    ] {
+        let mut cfg = Settings {
+            enabled: true,
+            typography: true,
+            learning: false,
+            double: false,
+            ..Default::default()
+        };
+        if raw == "аюграм" {
+            cfg.replacements.insert(raw.into(), "а юграм".into());
+        }
+        let rt = Runtime::new(cfg, rules.clone(), || {});
+        let input = format!("{raw} ");
+        let edit = rt.plan(snapshot(&input, layout, Trigger::Boundary));
+        assert!(!edit.is_empty(), "{raw}");
+        rt.applied(&edit);
+        let after = snapshot(&edit.insert, edit.layout.unwrap_or(layout), Trigger::Reject);
+        assert!(rt.plan(Snapshot { focus: 99, ..after }).is_empty());
+        assert!(
+            rt.plan(Snapshot {
+                before: "other ",
+                ..after
+            })
+            .is_empty()
+        );
+        let elsewhere = format!("other {}", edit.insert);
+        assert!(
+            rt.plan(Snapshot {
+                before: &elsewhere,
+                ..after
+            })
+            .is_empty()
+        );
+        let rollback = rt.plan(after);
+        assert_eq!(rollback.change, Change::Reject);
+        assert_eq!(rollback.layout, Some(layout));
+        assert_eq!(rollback.insert, input);
+        assert_eq!(rollback.delete, edit.insert.chars().count());
+        assert_eq!(rt.settings().1, 0);
+        rt.applied(&rollback);
+        assert!(rt.plan(after).is_empty());
+        let (cfg, revision) = rt.settings();
+        assert_eq!(revision, 1);
+        assert_eq!(cfg.words.len(), 1);
+        assert!(cfg.replacements.is_empty());
+        let tmp = tempfile::tempdir().unwrap();
+        config::save(tmp.path(), &cfg).unwrap();
+        let mut loaded = config::read_settings(tmp.path()).unwrap();
+        let mut fresh = Engine::new(rules.clone());
+        let mut ongoing = String::new();
+        for c in input.chars() {
+            ongoing.push(c);
+            let event = if c == ' ' {
+                Trigger::Boundary
+            } else {
+                Trigger::Input
+            };
+            assert!(
+                fresh
+                    .plan(snapshot(&ongoing, layout, event), &loaded, Layout::Ru)
+                    .0
+                    .is_empty(),
+                "{ongoing}"
+            );
+        }
+        loaded.words.clear();
+        if raw != "аюграм" {
+            assert!(
+                !fresh
+                    .plan(
+                        snapshot(&input, layout, Trigger::Boundary),
+                        &loaded,
+                        Layout::Ru
+                    )
+                    .0
+                    .is_empty()
+            );
+        }
+    }
+}
+
+#[test]
+fn retyping_a_partially_erased_replacement_is_local_and_does_not_switch() {
+    use crate::runtime::Runtime;
+    for (source, expanded, remaining) in [
+        ("аюграм", "а юграм", "а"),
+        ("привет", "привееет", "прив"),
+        ("telegram", "телеграм", ""),
+    ] {
+        let mut cfg = Settings {
+            enabled: true,
+            ..Default::default()
+        };
+        cfg.replacements.insert(source.into(), expanded.into());
+        let rt = Runtime::new(cfg, Rules::bundled(), || {});
+        let layout = layout::direction(source, Layout::Ru);
+        let input = format!("пишу {source} ");
+        let change = rt.plan(snapshot(&input, layout, Trigger::Boundary));
+        assert!(!change.is_empty());
+        rt.applied(&change);
+        let mut text = format!("пишу {remaining}");
+        assert!(rt.plan(snapshot(&text, layout, Trigger::Erase)).is_empty());
+        for c in source.strip_prefix(remaining).unwrap().chars().chain([' ']) {
+            text.push(c);
+            assert!(
+                rt.plan(snapshot(
+                    &text,
+                    layout,
+                    if c == ' ' {
+                        Trigger::Boundary
+                    } else {
+                        Trigger::Input
+                    }
+                ))
+                .is_empty()
+            );
+        }
+        let (learned, _) = rt.settings();
+        assert!(learned.words.contains(source));
+        assert!(learned.replacements.is_empty());
+    }
+}

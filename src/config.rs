@@ -34,6 +34,7 @@ pub struct Settings {
     pub typography: bool,
     pub single: bool,
     pub double: bool,
+    pub escape: bool,
     pub chord: bool,
     pub learning: bool,
     pub skip_games: bool,
@@ -62,6 +63,7 @@ impl Default for Settings {
             typography: false,
             single: true,
             double: true,
+            escape: true,
             chord: true,
             learning: true,
             skip_games: true,
@@ -174,6 +176,7 @@ impl Settings {
         }
         match trigger {
             Trigger::Switch => self.single,
+            Trigger::Reject => self.escape && mode == Mode::Allow,
             Trigger::Convert => self.double,
             Trigger::Toggle => self.chord,
             Trigger::Erase => mode == Mode::Allow && self.automatic && self.learning,

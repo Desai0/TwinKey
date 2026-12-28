@@ -1,5 +1,5 @@
-//! Pass-through callbacks. No character reconstruction, buffering typed keys,
-//! swallowing events, COM, process opens, disk I/O, or waiting on the worker.
+//! Only a pending correction can claim Esc. No character reconstruction, buffering typed keys,
+//! COM, process opens, disk I/O, or waiting on the worker.
 use super::{Notice, Runtime, Target, Trigger};
 use ::windows::Win32::{
     Foundation::{LPARAM, LRESULT, WAIT_FAILED, WPARAM},
@@ -13,6 +13,7 @@ use std::sync::{
 };
 use std::time::Instant;
 
+pub(super) static ESC: crate::platform::EscapeGate<Target> = crate::platform::EscapeGate::new();
 static REVISION: AtomicU64 = AtomicU64::new(0);
 thread_local! {
     static LISTENER: RefCell<Option<Listener>> = const { RefCell::new(None) };
@@ -97,12 +98,12 @@ fn category(key: VIRTUAL_KEY) -> Option<Trigger> {
 }
 
 impl Listener {
-    fn keyboard(&mut self, event: &KBDLLHOOKSTRUCT) {
+    fn keyboard(&mut self, event: &KBDLLHOOKSTRUCT) -> bool {
         let key = VIRTUAL_KEY(event.vkCode as u16);
         let up = event.flags.contains(LLKHF_UP);
         let shift = matches!(key, VK_LSHIFT | VK_RSHIFT | VK_SHIFT);
         if up && !shift {
-            return;
+            return false;
         }
         if !up {
             REVISION.fetch_add(1, Ordering::Release);
@@ -117,20 +118,32 @@ impl Listener {
                 || event.flags.contains(LLKHF_ALTDOWN)
                 || (key == VK_PAUSE && self.shifts.held != 0)
             {
-                return;
+                return false;
             }
-            category(key)
+            if key == VK_ESCAPE && self.shifts.held == 0 {
+                Some(Trigger::Reject)
+            } else {
+                category(key)
+            }
         };
         if let Some(trigger) = trigger
             && let Some(target) = Target::current()
         {
-            let _ = self.sender.try_send(Notice {
-                trigger,
-                target,
-                at: Instant::now(),
-                revision: revision(),
-            });
+            if trigger == Trigger::Reject && !ESC.take(&target, revision()) {
+                return false;
+            }
+            return self
+                .sender
+                .try_send(Notice {
+                    trigger,
+                    target,
+                    at: Instant::now(),
+                    revision: revision(),
+                })
+                .is_ok()
+                && trigger == Trigger::Reject;
         }
+        false
     }
 }
 
@@ -150,7 +163,11 @@ unsafe extern "system" fn keyboard(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
         // SAFETY: for HC_ACTION Windows supplies a live KBDLLHOOKSTRUCT.
         let key = unsafe { &*(l.0 as *const KBDLLHOOKSTRUCT) };
         if !key.flags.contains(LLKHF_INJECTED) {
-            with_listener(|listener| listener.keyboard(key));
+            let mut used = false;
+            with_listener(|listener| used = listener.keyboard(key));
+            if used {
+                return LRESULT(1);
+            }
         }
     }
     unsafe { CallNextHookEx(None, code, w, l) }

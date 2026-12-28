@@ -193,7 +193,13 @@ fn focused_word_correction_and_manual_undo_round_trip_through_native_edit() {
     };
     with_automation(|uia| {
         let app = "test-editor.exe";
-        for input in ["🌳 ghbdtn ", "🌳 Z nen ", "🌳 Ns nfv! "] {
+        for (input, undo) in [
+            ("🌳 ghbdtn ", Trigger::Convert),
+            ("🌳 Z nen ", Trigger::Convert),
+            ("🌳 Ns nfv! ", Trigger::Convert),
+            ("🌳 ghbdtn ", Trigger::Reject),
+            ("🌳 Z nen ", Trigger::Reject),
+        ] {
             for edit in [
                 HiddenEdit::new(input, 0),
                 HiddenEdit::create(input, ES_MULTILINE, true),
@@ -236,8 +242,15 @@ fn focused_word_correction_and_manual_undo_round_trip_through_native_edit() {
                     crate::engine::manual(input, Layout::Ru, Layout::En)
                 );
                 assert_eq!(
-                    apply(Trigger::Convert, Layout::Ru),
-                    (Change::Undo, Some(Layout::En))
+                    apply(undo, Layout::Ru),
+                    (
+                        if undo == Trigger::Reject {
+                            Change::Reject
+                        } else {
+                            Change::Undo
+                        },
+                        Some(Layout::En)
+                    )
                 );
                 assert_eq!(edit.read(uia, Trigger::Convert).unwrap().before, input);
                 edit.select("🌳 ".encode_utf16().count(), end - 1);
@@ -251,6 +264,10 @@ fn focused_word_correction_and_manual_undo_round_trip_through_native_edit() {
                     corrected.before
                 );
                 assert_eq!(runtime.status().counts.manual, 2);
+                assert_eq!(
+                    runtime.settings().0.words.len(),
+                    usize::from(undo == Trigger::Reject)
+                );
             }
         }
     });

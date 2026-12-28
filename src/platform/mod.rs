@@ -26,6 +26,7 @@ pub enum Trigger {
     Input,
     Boundary,
     Erase,
+    Reject,
     Switch,
     Convert,
     Toggle,
@@ -50,6 +51,7 @@ pub enum Change {
     Manual,
     Typo,
     Undo,
+    Reject,
 }
 
 /// A replacement is committed only after the adapter confirms the edit.
@@ -63,9 +65,52 @@ pub struct Action {
     pub(crate) original: String,
     pub(crate) focus: u64,
     pub(crate) previous: Layout,
+    pub(crate) anchor: Option<u64>,
 }
 impl Action {
     pub fn is_empty(&self) -> bool {
         self.delete == 0 && self.layout.is_none()
+    }
+}
+
+// An unmodified Esc belongs to TwinKey only immediately after a confirmed
+// edit in this target. Any intervening input or navigation expires the ticket.
+pub(super) struct EscapeGate<T>(std::sync::Mutex<Option<(T, u64, std::time::Instant)>>);
+impl<T: PartialEq> EscapeGate<T> {
+    pub const fn new() -> Self {
+        Self(std::sync::Mutex::new(None))
+    }
+    pub fn arm(&self, target: T, revision: u64) {
+        if let Ok(mut slot) = self.0.lock() {
+            *slot = Some((target, revision, std::time::Instant::now()));
+        }
+    }
+    pub fn take(&self, target: &T, revision: u64) -> bool {
+        self.0
+            .try_lock()
+            .ok()
+            .and_then(|mut slot| slot.take())
+            .is_some_and(|(t, r, at)| {
+                t == *target
+                    && r.wrapping_add(1) == revision
+                    && at.elapsed() < std::time::Duration::from_secs(30)
+            })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn escape_only_claims_the_next_event_in_the_same_editor_once() {
+        let gate = EscapeGate::new();
+        assert!(!gate.take(&2, 1));
+        gate.arm(2, 1);
+        assert!(!gate.take(&1, 2));
+        gate.arm(2, 3);
+        assert!(!gate.take(&2, 5));
+        gate.arm(2, 5);
+        assert!(gate.take(&2, 6));
+        assert!(!gate.take(&2, 6));
     }
 }

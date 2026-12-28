@@ -48,8 +48,8 @@ pub(super) fn starts_word(prefix: &str) -> bool {
         .is_some_and(|(key, _)| key.starts_with(prefix.as_bytes()))
 }
 
-fn match_case(source: &str, to: &str) -> String {
-    if source.chars().all(char::is_uppercase) {
+pub(super) fn match_case(source: &str, to: &str) -> String {
+    if source.chars().any(char::is_uppercase) && !source.chars().any(char::is_lowercase) {
         to.to_uppercase()
     } else if source.starts_with(char::is_uppercase) {
         title(to)

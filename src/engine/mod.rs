@@ -21,6 +21,7 @@ struct LastEdit {
     source: Layout,
     time: Instant,
     erased: bool,
+    anchor: Option<u64>,
     suppressed: bool,
 }
 
@@ -50,6 +51,22 @@ impl Vocabulary {
             >= 3
     }
 }
+// A bounded fingerprint keeps retry detection local without retaining the
+// text preceding a correction.
+fn anchor(head: &str) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hash = DefaultHasher::new();
+    for c in head.chars().rev().take(12) {
+        c.hash(&mut hash);
+    }
+    hash.finish()
+}
+
+fn matches_suffix(text: &str, suffix: &str) -> bool {
+    text.strip_suffix(suffix)
+        .is_some_and(|head| head.is_empty() || head.ends_with(char::is_whitespace))
+}
+
 fn learnable(word: &str) -> bool {
     (3..=24).contains(&word.chars().count())
         && (word.chars().all(layout::cyr) || word.chars().all(|c| c.is_ascii_alphabetic()))
@@ -81,7 +98,10 @@ impl Engine {
             return;
         }
         self.last = None;
-        if matches!(action.change, Change::Auto | Change::Typo | Change::Undo) {
+        if matches!(
+            action.change,
+            Change::Auto | Change::Typo | Change::Undo | Change::Reject
+        ) {
             self.last = Some(LastEdit {
                 focus: action.focus,
                 original: action.original.trim_end().to_owned(),
@@ -89,9 +109,27 @@ impl Engine {
                 source: action.previous,
                 time: Instant::now(),
                 erased: false,
-                suppressed: action.change == Change::Undo,
+                anchor: action.anchor,
+                suppressed: matches!(action.change, Change::Undo | Change::Reject),
             });
         }
+    }
+
+    pub(crate) fn can_reject(&self, s: Snapshot<'_>) -> bool {
+        self.last.as_ref().is_some_and(|edit| {
+            !edit.suppressed
+                && !edit.erased
+                && edit.focus == s.focus
+                && edit.time.elapsed() < Duration::from_secs(30)
+                && s.selection.is_empty()
+                && s.before
+                    .trim_end_matches([' ', '\t', '\u{a0}'])
+                    .strip_suffix(&edit.corrected)
+                    .is_some_and(|head| {
+                        (head.is_empty() || head.ends_with(char::is_whitespace))
+                            && edit.anchor == Some(anchor(head))
+                    })
+        })
     }
 
     pub fn plan(
@@ -113,7 +151,7 @@ impl Engine {
         learned: &mut Option<String>,
     ) -> Action {
         let skip = Action::default();
-        if s.layout == Layout::Other {
+        if s.layout == Layout::Other || (s.trigger == Trigger::Reject && !self.can_reject(s)) {
             return skip;
         }
         let ru = if matches!(s.layout, Layout::Ru | Layout::RuMac) {
@@ -145,14 +183,9 @@ impl Engine {
         }
         if let Some(edit) = &mut self.last {
             if s.trigger == Trigger::Erase && cfg.learning && !edit.suppressed {
-                let current = edit
-                    .corrected
-                    .split_whitespace()
-                    .next_back()
-                    .unwrap_or_default();
-                if word.is_empty() || !current.starts_with(word) {
-                    edit.erased = true;
-                }
+                // Deleting just a trailing separator preserves undo. A partial
+                // deletion also starts a retry, even for multi-word output.
+                edit.erased |= !matches_suffix(text, &edit.corrected);
                 return skip;
             }
             // A correction may cover several words. Only undo the exact
@@ -162,16 +195,21 @@ impl Engine {
                     .strip_suffix(&edit.corrected)
                     .is_some_and(|head| head.is_empty() || head.ends_with(char::is_whitespace))
             {
-                if s.trigger == Trigger::Convert && !edit.suppressed {
+                if matches!(s.trigger, Trigger::Convert | Trigger::Reject) && !edit.suppressed {
                     let original = edit.original.clone();
                     return Action {
-                        change: Change::Undo,
+                        change: if s.trigger == Trigger::Reject {
+                            Change::Reject
+                        } else {
+                            Change::Undo
+                        },
                         previous: s.layout,
                         focus: s.focus,
                         delete: edit.corrected.chars().count() + tail.chars().count(),
                         insert: original + tail,
                         layout: Some(edit.source),
                         original: edit.corrected.clone(),
+                        anchor: edit.anchor,
                     };
                 }
                 if s.trigger != Trigger::Convert {
@@ -180,15 +218,25 @@ impl Engine {
             }
             if edit.erased && cfg.learning && s.trigger != Trigger::Convert {
                 let from = edit.original.to_lowercase();
-                let typed = word.to_lowercase();
-                if from == typed && learnable(&from) {
-                    *learned = Some(from);
-                    self.reset();
+                // Match the position before the original edit, not an
+                // unrelated later word that happens to share its prefix.
+                let retry = std::iter::once(0)
+                    .chain(
+                        text.match_indices(char::is_whitespace)
+                            .map(|(i, c)| i + c.len()),
+                    )
+                    .find(|&i| edit.anchor == Some(anchor(&text[..i])))
+                    .map(|i| text[i..].to_lowercase());
+                if let Some(typed) = retry
+                    && from.starts_with(&typed)
+                {
+                    if from == typed && from.split_whitespace().all(learnable) {
+                        *learned = Some(from);
+                        self.reset();
+                    }
                     return skip;
                 }
-                if from.starts_with(&typed) {
-                    return skip;
-                }
+                self.reset();
             }
         }
         if word.is_empty() || matches!(s.trigger, Trigger::Erase | Trigger::Toggle) {
@@ -244,6 +292,7 @@ impl Engine {
             insert: replacement + tail,
             layout: (kind == Change::Auto && new_layout != Layout::Other).then_some(new_layout),
             original: original.to_owned(),
+            anchor: text.strip_suffix(original).map(anchor),
             previous: s.layout,
             change: kind,
             focus: s.focus,

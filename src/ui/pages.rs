@@ -79,6 +79,13 @@ impl App {
                 "Нажмите оба Shift одновременно",
                 &mut cfg.chord,
             );
+            line(left);
+            row(
+                left,
+                "Esc · отменить и запомнить",
+                "Вернуть исходный текст и добавить исключение в словарь",
+                &mut cfg.escape,
+            );
             group(ui, "При наборе");
             row(
                 ui,
@@ -130,9 +137,16 @@ impl App {
             "Ваши исключения и замены всегда имеют приоритет.",
         );
         split(ui, ui.available_width() * 0.36, |left, ui| {
-            group(left, "Добавить правило");
+            group(
+                left,
+                if self.editing.is_some() {
+                    "Изменить правило"
+                } else {
+                    "Добавить правило"
+                },
+            );
             let width = left.available_width() - 22.;
-            let first = input(left, &mut self.word, width, "Слово или сокращение");
+            let first = input(left, &mut self.word, width, "Слово или фраза");
             let second = input(left, &mut self.replacement, width, "Заменить на…");
             left.add_space(3.);
             left.label(muted(
@@ -142,14 +156,20 @@ impl App {
             if button(left, "Сохранить", true) || first || second {
                 let key = self.word.trim().to_lowercase();
                 let value = self.replacement.trim();
-                if key.chars().count() < 2
-                    || key.chars().count() > 48
-                    || !key.chars().all(char::is_alphabetic)
+                if key.is_empty() || key.chars().count() > 128 || key.chars().any(char::is_control)
                 {
-                    self.notice = "Введите одно слово длиной от 2 до 48 букв.".into();
+                    self.notice = "Введите до 128 печатных знаков.".into();
+                } else if self.editing.as_ref().is_some_and(|old| old != &key)
+                    && (cfg.words.contains(&key) || cfg.replacements.contains_key(&key))
+                {
+                    self.notice = "Такое правило уже есть.".into();
                 } else if value.chars().count() > 100 || value.chars().any(char::is_control) {
                     self.notice = "В замене может быть до 100 печатных знаков.".into();
                 } else {
+                    if let Some(old) = self.editing.take() {
+                        cfg.words.remove(&old);
+                        cfg.replacements.remove(&old);
+                    }
                     if value.is_empty() || value == key {
                         cfg.replacements.remove(&key);
                         cfg.words.insert(key);
@@ -162,6 +182,12 @@ impl App {
                     self.filter.clear();
                     self.notice.clear();
                 }
+            }
+            if self.editing.is_some() && button(left, "Отмена", false) {
+                self.editing = None;
+                self.word.clear();
+                self.replacement.clear();
+                self.notice.clear();
             }
             ui.horizontal(|ui| {
                 ui.label(strong(
@@ -203,11 +229,11 @@ impl App {
                         if button(ui, "Убрать", false) {
                             remove = Some(key.clone());
                         }
-                        if let Some(v) = value
-                            && button(ui, "Править", false)
-                        {
+                        if button(ui, "Править", false) {
                             self.word = key.clone();
-                            self.replacement = v.clone();
+                            self.editing = Some(key.clone());
+                            self.replacement = value.cloned().unwrap_or_default();
+                            self.notice.clear();
                         }
                     });
                 });
@@ -217,7 +243,11 @@ impl App {
                 ui.vertical_centered(|ui| {
                     if filter.is_empty() {
                         ui.label(strong("Пока нет личных правил", 16.));
-                        if cfg.learning {
+                        if cfg.escape {
+                            ui.label(muted(
+                                "Нажмите Esc сразу после автозамены. Исключение появится здесь.",
+                            ));
+                        } else if cfg.learning {
                             ui.label(muted(
                                 "Если TwinKey ошибся, сотрите слово и наберите его снова.",
                             ));
@@ -232,6 +262,11 @@ impl App {
                 ui.add_space(14.);
             }
             if let Some(key) = remove {
+                if self.editing.as_ref() == Some(&key) {
+                    self.editing = None;
+                    self.word.clear();
+                    self.replacement.clear();
+                }
                 cfg.words.remove(&key);
                 cfg.replacements.remove(&key);
             }

@@ -501,6 +501,50 @@ impl Engine {
         ru: Layout,
     ) -> (&'a str, String, Change) {
         let word = text.rsplit(char::is_whitespace).next().unwrap_or_default();
+        // Whole spans are personal rules too. Protect a partial word from
+        // instant switching while it can still complete a saved rule.
+        if !cfg.words.is_empty() || !cfg.replacements.is_empty() {
+            let starts = std::iter::once(0).chain(
+                text.match_indices(char::is_whitespace)
+                    .map(|(i, c)| i + c.len()),
+            );
+            for start in starts {
+                let raw = &text[start..];
+                if raw.is_empty() || raw.len() > 512 {
+                    continue;
+                }
+                let key = raw.to_lowercase();
+                if cfg.words.contains(&key) {
+                    return (raw, raw.to_owned(), Change::None);
+                }
+                if let Some(value) = cfg.replacements.get(&key) {
+                    if !boundary {
+                        return (raw, raw.to_owned(), Change::None);
+                    }
+                    let out = super::words::match_case(raw, value);
+                    let kind = if layout::direction(raw, ru) != layout::direction(&out, ru) {
+                        Change::Auto
+                    } else {
+                        Change::Typo
+                    };
+                    return (raw, out, kind);
+                }
+                if !boundary
+                    && (cfg
+                        .words
+                        .range(key.clone()..)
+                        .next()
+                        .is_some_and(|k| k.starts_with(&key))
+                        || cfg
+                            .replacements
+                            .range(key.clone()..)
+                            .next()
+                            .is_some_and(|(k, _)| k.starts_with(&key)))
+                {
+                    return (raw, raw.to_owned(), Change::None);
+                }
+            }
+        }
         if (boundary || cfg.instant)
             && word.len() <= 192
             && let Some((raw, out)) = self.decode(text, boundary, cfg, ru)
