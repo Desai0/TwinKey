@@ -1,0 +1,39 @@
+name: Verify release 0.5.2
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    env:
+      GH_REPO: Desai0/TwinKey
+    steps:
+      - name: Check draft and pinned checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(gh api repos/Desai0/TwinKey/git/ref/tags/v0.5.2 --jq .object.sha)" = 33180478965a140ff2c0d7784b6003c2f80941b6
+          test "$(gh release view v0.5.2 --json isDraft --jq .isDraft)" = true
+          gh release download v0.5.2 -p '*.zip'
+          sha256sum --check <<'END'
+          2edacd200ac32b5f68fa82d2d6197cf6b326c3f319e662a0a674e243fb5b1985  TwinKey-macOS-Universal.zip
+          d0321839fe4b1939e094a9e93b6b1d0c36cae2bc76776aa2be27f37ed81ef6e7  TwinKey-Windows-x64.zip
+          END
+      - name: Sign verified ZIPs
+        env:
+          SIGNING_KEY: ${{ secrets.TWINKEY_SIGNING_KEY }}
+        run: |
+          umask 077
+          key="$RUNNER_TEMP/release.pem"
+          trap 'rm -f "$key"' EXIT
+          printf '%s\n' "$SIGNING_KEY" > "$key"
+          unset SIGNING_KEY
+          for file in TwinKey-macOS-Universal.zip TwinKey-Windows-x64.zip; do
+            printf 'v0.5.2 %s %s' "$file" "$(sha256sum "$file" | cut -d' ' -f1)" > "$RUNNER_TEMP/message"
+            openssl pkeyutl -sign -rawin -inkey "$key" -in "$RUNNER_TEMP/message" -out "$file.sig"
+          done
+      - name: Attach signatures to draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload v0.5.2 *.sig
