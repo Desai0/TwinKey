@@ -48,6 +48,9 @@ pub struct App {
     update_result: Option<Receiver<Result<Arc<Rules>, String>>>,
     retry_at: Instant,
     update_message: String,
+    release: Option<Receiver<Result<Option<String>, String>>>,
+    release_status: String,
+    next_check: Option<Instant>,
 }
 
 impl App {
@@ -92,6 +95,9 @@ impl App {
             update_result: None,
             retry_at: Instant::now(),
             update_message: String::new(),
+            release: None,
+            release_status: String::new(),
+            next_check: Some(Instant::now() + Duration::from_secs(15)),
         }
     }
     fn flush(&mut self) {
@@ -124,7 +130,47 @@ impl App {
         });
     }
 
+    fn releases(&mut self, ctx: &Context, enabled: bool) {
+        if let Some(rx) = &self.release {
+            self.release_status = match rx.try_recv() {
+                Ok(Ok(Some(tag))) => {
+                    self.next_check = None;
+                    format!("Установлена {tag}. Перезапустите TwinKey.")
+                }
+                Ok(Ok(None)) => "Новых стабильных версий нет".into(),
+                Ok(Err(err)) => format!("Не удалось обновить TwinKey. {err}"),
+                Err(mpsc::TryRecvError::Disconnected) => "Проверка прервалась".into(),
+                Err(mpsc::TryRecvError::Empty) => return,
+            };
+            self.release = None;
+        }
+        if !enabled || cfg!(debug_assertions) || env!("CARGO_CRATE_NAME") != "TwinKey" {
+            return;
+        }
+        if let Some(next) = self.next_check {
+            if Instant::now() >= next {
+                self.next_check = Some(Instant::now() + Duration::from_secs(86400));
+                let (tx, rx) = mpsc::channel();
+                self.release = Some(rx);
+                self.release_status = "Проверяем версию на GitHub…".into();
+                let rt = self.rt.clone();
+                let wake = ctx.clone();
+                std::thread::spawn(move || {
+                    let result = twinkey::updater::check(|| rt.settings().0.app_updates);
+                    let _ = tx.send(result.map_err(|e| e.to_string()));
+                    wake.request_repaint();
+                });
+            }
+            ctx.request_repaint_after(
+                self.next_check
+                    .unwrap()
+                    .saturating_duration_since(Instant::now()),
+            );
+        }
+    }
+
     fn maintenance(&mut self, ctx: &Context, settings: &Settings) {
+        self.releases(ctx, settings.app_updates);
         if let Some(rx) = &self.update_result {
             match rx.try_recv() {
                 Ok(Ok(new)) => {

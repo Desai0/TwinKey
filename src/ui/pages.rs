@@ -365,6 +365,30 @@ impl App {
             group(left, "Звуки");
             audio_menu(left, "Раскладка", &mut cfg.switch_sound);
             audio_menu(left, "Исправление", &mut cfg.typo_sound);
+            group(ui, "Обновления TwinKey");
+            row(
+                ui,
+                "Обновлять автоматически",
+                "Стабильные версии с GitHub раз в день. Изменения вступят в силу после перезапуска.",
+                &mut cfg.app_updates,
+            );
+            if cfg.app_updates
+                && !cfg!(debug_assertions)
+                && self.next_check.is_some()
+                && self.release.is_none()
+                && button(ui, "Проверить версию", false)
+            {
+                self.next_check = Some(std::time::Instant::now());
+                ui.ctx().request_repaint();
+            }
+            if !self.release_status.is_empty() {
+                ui.label(muted(&self.release_status));
+            }
+            ui.hyperlink_to(
+                "Релизы на GitHub",
+                "https://github.com/Desai0/TwinKey/releases",
+            );
+            ui.add_space(12.);
             group(ui, "Языковые правила");
             row(
                 ui,

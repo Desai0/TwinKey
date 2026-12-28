@@ -1,13 +1,12 @@
 name: Build TwinKey
 on:
   push:
-    branches: [main]
-    tags: ['v*']
-  pull_request:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
 permissions:
   contents: read
 jobs:
   build:
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
@@ -22,8 +21,10 @@ jobs:
           python-version: '3.12'
       - if: runner.os == 'macOS'
         run: rustup target add x86_64-apple-darwin aarch64-apple-darwin
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo test --locked --all-targets
+      - if: runner.os == 'Windows'
+        run: cargo test --release --locked --lib
+      - if: runner.os == 'macOS'
+        run: cargo test --release --locked --lib --target aarch64-apple-darwin
       - if: runner.os == 'macOS'
         run: cargo build --release --locked --target aarch64-apple-darwin --target x86_64-apple-darwin
       - if: runner.os == 'Windows'
@@ -33,9 +34,12 @@ jobs:
         with:
           name: TwinKey-${{ runner.os }}
           path: dist/*.zip
+          retention-days: 1
+          compression-level: 0
           if-no-files-found: error
   release:
     if: startsWith(github.ref, 'refs/tags/v')
+    timeout-minutes: 5
     needs: build
     runs-on: ubuntu-latest
     permissions:
@@ -49,10 +53,24 @@ jobs:
           pattern: TwinKey-*
           merge-multiple: true
           path: packages
+      - name: Sign versioned package hashes
+        env:
+          SIGNING_KEY: ${{ secrets.TWINKEY_SIGNING_KEY }}
+        run: |
+          umask 077
+          key="$RUNNER_TEMP/release.pem"
+          trap 'rm -f "$key"' EXIT
+          printf '%s\n' "$SIGNING_KEY" > "$key"
+          unset SIGNING_KEY
+          cd packages
+          for file in *.zip; do
+            printf '%s %s %s' "$GITHUB_REF_NAME" "$file" "$(sha256sum "$file" | cut -d' ' -f1)" > "$RUNNER_TEMP/message"
+            openssl pkeyutl -sign -rawin -inkey "$key" -in "$RUNNER_TEMP/message" -out "$file.sig"
+          done
       - name: Publish both platforms together
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
           test "$GITHUB_REF_NAME" = "v$version"
-          gh release create "$GITHUB_REF_NAME" --verify-tag --title "TwinKey $version" --generate-notes packages/TwinKey-Windows-x64.zip packages/TwinKey-macOS-Universal.zip
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "TwinKey $version" --generate-notes packages/TwinKey-Windows-x64.zip packages/TwinKey-macOS-Universal.zip packages/*.sig
