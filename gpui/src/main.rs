@@ -3,10 +3,24 @@ mod view;
 use gpui::*;
 use gpui_component::{Root, Theme, ThemeMode};
 mod icons;
+mod motion;
 mod service;
 mod tray;
 use std::fs::OpenOptions;
 use twinkey::config;
+
+fn apply_theme(dark: bool, window: Option<&mut Window>, cx: &mut App) {
+    Theme::change(
+        if dark {
+            ThemeMode::Dark
+        } else {
+            ThemeMode::Light
+        },
+        window,
+        cx,
+    );
+    Theme::global_mut(cx).muted_foreground = rgb(if dark { 0xa6b2cf } else { 0x637194 }).into();
+}
 
 fn main() {
     if let Err(e) = launch() {
@@ -49,7 +63,7 @@ fn launch() -> Result<()> {
         .with_assets(icons::Assets)
         .run(move |cx| {
             gpui_component::init(cx);
-            Theme::change(ThemeMode::Light, None, cx);
+            apply_theme(cfg.dark_theme, None, cx);
             let _ = cx.text_system().add_fonts(vec![
                 std::borrow::Cow::Borrowed(include_bytes!("../../assets/Onest-430.ttf")),
                 std::borrow::Cow::Borrowed(include_bytes!("../../assets/Onest-610.ttf")),
@@ -112,16 +126,39 @@ fn launch() -> Result<()> {
     Ok(())
 }
 
+#[cfg(windows)]
+fn native_handle(w: &Window) -> Option<windows::Win32::Foundation::HWND> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    match HasWindowHandle::window_handle(w).ok()?.as_raw() {
+        RawWindowHandle::Win32(handle) => {
+            Some(windows::Win32::Foundation::HWND(handle.hwnd.get() as _))
+        }
+        _ => None,
+    }
+}
+
+fn toggle_zoom(w: &Window) {
+    // On Windows GPUI 0.2 only maximizes a visible window.
+    #[cfg(windows)]
+    if w.is_maximized()
+        && let Some(hwnd) = native_handle(w)
+    {
+        use windows::Win32::UI::WindowsAndMessaging::{SW_RESTORE, ShowWindowAsync};
+        unsafe {
+            let _ = ShowWindowAsync(hwnd, SW_RESTORE);
+        }
+        return;
+    }
+    w.zoom_window();
+}
+
 pub fn visibility(w: &mut Window, cx: &mut App, show: bool) {
     #[cfg(windows)]
     {
-        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-        use windows::Win32::{
-            Foundation::HWND,
-            UI::WindowsAndMessaging::{IsIconic, SW_HIDE, SW_RESTORE, SW_SHOW, ShowWindowAsync},
+        use windows::Win32::UI::WindowsAndMessaging::{
+            IsIconic, SW_HIDE, SW_RESTORE, SW_SHOW, ShowWindowAsync,
         };
-        if let Ok(RawWindowHandle::Win32(h)) = w.window_handle().map(|h| h.as_raw()) {
-            let hwnd = HWND(h.hwnd.get() as _);
+        if let Some(hwnd) = native_handle(w) {
             unsafe {
                 let _ = ShowWindowAsync(
                     hwnd,

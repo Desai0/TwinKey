@@ -1,7 +1,7 @@
 //! Text is obtained from the editing control, never reconstructed from keys.
 //! UI Automation's TextPattern supports ranges, not atomic writes. Prefer
-//! EM_REPLACESEL where available. Other providers must prove they selected the
-//! precise, previously validated range before receiving Unicode input.
+//! EM_REPLACESEL where available. For other providers validate the suffix
+//! without changing the selection, then dispatch a single input batch.
 use super::{Target, Trigger};
 use crate::platform::Action;
 use ::windows::Win32::{
@@ -17,8 +17,8 @@ use ::windows::Win32::{
         },
         Controls::{EM_GETLIMITTEXT, EM_GETPASSWORDCHAR, EM_REPLACESEL},
         Input::KeyboardAndMouse::{
-            INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE,
-            SendInput,
+            GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
+            KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, VIRTUAL_KEY, VK_LEFT, VK_SHIFT,
         },
         WindowsAndMessaging::{
             ES_AUTOHSCROLL, ES_MULTILINE, ES_NUMBER, ES_PASSWORD, ES_READONLY, GWL_STYLE,
@@ -276,10 +276,24 @@ impl Range {
         {
             return false;
         }
-        if !valid() {
+        if !valid() || !focused() || !valid() {
             return false;
         }
         let was_collapsed = self.selection.is_empty();
+        if self.native.is_none() {
+            // UIA Select on a remote editor can be asynchronous. Never
+            // expose a selection while waiting for another UIA round trip.
+            let Some(input) = replacement_input(was_collapsed.then_some(original), insert) else {
+                return false;
+            };
+            if self.replacement(action.delete).is_none()
+                || !valid()
+                || unsafe { GetAsyncKeyState(VK_SHIFT.0.into()) < 0 }
+            {
+                return false;
+            }
+            return super::gestures::send_edit(&input, valid);
+        }
         if was_collapsed && unsafe { replacement.Select().is_err() } {
             return false;
         }
@@ -289,23 +303,17 @@ impl Range {
                     && bounded_text(&now, old_len).as_deref() == Some(original)
             })
         };
-        if !valid() || !focused() || !selected_exactly() || !valid() {
-            return false;
+        if valid() && selected_exactly() && valid() && replace_native(target, insert) {
+            return true;
         }
-        if let Some(hwnd) = self.native {
-            return replace_native(hwnd, insert);
-        }
-        if !send_unicode(insert) {
-            // UIPI can refuse input into an elevated application. Never retry
-            // against another target or move the caret after focus changes.
-            if was_collapsed && valid() && focused() && selected_exactly() && valid() {
-                unsafe {
-                    let _ = self.caret.Select();
-                }
+        // A new keystroke invalidates the edit, not the obligation to
+        // restore our selection. Never disturb a user's own selection.
+        if was_collapsed && selected_exactly() {
+            unsafe {
+                let _ = self.caret.Select();
             }
-            return false;
         }
-        true
+        false
     }
 }
 
@@ -376,8 +384,34 @@ fn replace_native(hwnd: HWND, insert: &str) -> bool {
     }
 }
 
-fn send_unicode(text: &str) -> bool {
+fn replacement_input(suffix: Option<&str>, text: &str) -> Option<Vec<INPUT>> {
     let mut input = Vec::with_capacity(text.len() * 2);
+    if let Some(s) = suffix {
+        // Only use cursor steps for simple LTR text. Never traverse
+        // embedded objects, line breaks or multi-scalar graphemes.
+        if s.is_empty() || s.chars().count() > CONTEXT as usize ||
+            !s.chars().all(|c| matches!(c, ' '..='~' | '\u{a0}' | 'А'..='я' | 'Ё' | 'ё' | '«' | '»' | '—' | '–' | '…' | '“' | '”' | '’')) {
+            return None;
+        }
+        let mut key = |vk: VIRTUAL_KEY, flags| {
+            input.push(INPUT {
+                r#type: INPUT_KEYBOARD,
+                Anonymous: INPUT_0 {
+                    ki: KEYBDINPUT {
+                        wVk: vk,
+                        dwFlags: flags,
+                        ..Default::default()
+                    },
+                },
+            })
+        };
+        key(VK_SHIFT, Default::default());
+        for _ in s.chars() {
+            key(VK_LEFT, KEYEVENTF_EXTENDEDKEY);
+            key(VK_LEFT, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP);
+        }
+        key(VK_SHIFT, KEYEVENTF_KEYUP);
+    }
     for unit in text.encode_utf16() {
         for flags in [KEYEVENTF_UNICODE, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP] {
             input.push(INPUT {
@@ -392,7 +426,7 @@ fn send_unicode(text: &str) -> bool {
             });
         }
     }
-    unsafe { SendInput(&input, size_of::<INPUT>() as i32) as usize == input.len() }
+    Some(input)
 }
 
 #[cfg(test)]

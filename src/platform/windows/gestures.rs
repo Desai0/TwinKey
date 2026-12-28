@@ -1,4 +1,4 @@
-//! Only a pending correction can claim Esc. No character reconstruction, buffering typed keys,
+//! Only a pending correction can claim Esc. No character reconstruction,
 //! COM, process opens, disk I/O, or waiting on the worker.
 use super::{Notice, Runtime, Target, Trigger};
 use ::windows::Win32::{
@@ -15,6 +15,85 @@ use std::time::Instant;
 
 pub(super) static ESC: crate::platform::EscapeGate<Target> = crate::platform::EscapeGate::new();
 static REVISION: AtomicU64 = AtomicU64::new(0);
+
+// Other input can reach the low-level callback between two events of
+// SendInput. Keep overlapping printable strokes in memory only for this
+// synchronous replacement, never across focus changes or between edits.
+struct EditFlight {
+    target: Target,
+    following: Vec<INPUT>,
+}
+static EDIT: std::sync::Mutex<Option<EditFlight>> = std::sync::Mutex::new(None);
+
+pub(super) fn send_edit(input: &[INPUT], valid: impl Fn() -> bool) -> bool {
+    let Some(target) = Target::current() else {
+        return false;
+    };
+    {
+        let Ok(mut flight) = EDIT.lock() else {
+            return false;
+        };
+        if !valid() || flight.is_some() {
+            return false;
+        }
+        *flight = Some(EditFlight {
+            target,
+            following: Vec::with_capacity(4),
+        });
+    }
+    let ok = unsafe { SendInput(input, size_of::<INPUT>() as i32) as usize == input.len() };
+    let Some(edit) = EDIT.lock().ok().and_then(|mut slot| slot.take()) else {
+        return false;
+    };
+    if !edit.following.is_empty() && Target::current() == Some(edit.target) {
+        unsafe {
+            SendInput(&edit.following, size_of::<INPUT>() as i32);
+        }
+    }
+    ok
+}
+
+fn follows_edit(key: &KBDLLHOOKSTRUCT) -> bool {
+    let vk = VIRTUAL_KEY(key.vkCode as u16);
+    if !matches!(
+        category(vk),
+        Some(Trigger::Input | Trigger::Boundary | Trigger::Erase)
+    ) {
+        return false;
+    }
+    let Ok(mut slot) = EDIT.try_lock() else {
+        return false;
+    };
+    let Some(edit) = slot.as_mut() else {
+        return false;
+    };
+    if Target::current() != Some(edit.target) || modified() || edit.following.len() >= 16 {
+        return false;
+    }
+    // Let physical releases through. Always send a balanced tap even
+    // when the release raced the end of SendInput.
+    if key.flags.contains(LLKHF_UP) {
+        return false;
+    }
+    let mut flags = KEYBD_EVENT_FLAGS::default();
+    if key.flags.contains(LLKHF_EXTENDED) {
+        flags |= KEYEVENTF_EXTENDEDKEY;
+    }
+    for dw_flags in [flags, flags | KEYEVENTF_KEYUP] {
+        edit.following.push(INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: vk,
+                    wScan: key.scanCode as u16,
+                    dwFlags: dw_flags,
+                    ..Default::default()
+                },
+            },
+        });
+    }
+    true
+}
 thread_local! {
     static LISTENER: RefCell<Option<Listener>> = const { RefCell::new(None) };
 }
@@ -165,7 +244,7 @@ unsafe extern "system" fn keyboard(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
         if !key.flags.contains(LLKHF_INJECTED) {
             let mut used = false;
             with_listener(|listener| used = listener.keyboard(key));
-            if used {
+            if used || follows_edit(key) {
                 return LRESULT(1);
             }
         }

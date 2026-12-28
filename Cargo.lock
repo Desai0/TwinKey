@@ -7866,7 +7866,7 @@ dependencies = [
 
 [[package]]
 name = "twinkey"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "async-channel 2.5.0",
  "directories",
@@ -7878,6 +7878,7 @@ dependencies = [
  "fst",
  "gpui",
  "gpui-component",
+ "image",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-application-services",

@@ -115,6 +115,8 @@ impl Drop for HiddenEdit {
 }
 
 fn with_automation(run: impl FnOnce(&IUIAutomation2)) {
+    static UIA: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = UIA.lock().unwrap_or_else(|e| e.into_inner());
     unsafe {
         CoInitializeEx(None, COINIT_MULTITHREADED).unwrap();
         let uia: IUIAutomation2 =
@@ -124,6 +126,81 @@ fn with_automation(run: impl FnOnce(&IUIAutomation2)) {
         drop(uia);
         CoUninitialize();
     }
+}
+
+#[test]
+fn keyboard_batch_replaces_only_the_validated_suffix_or_explicit_selection() {
+    with_automation(|uia| {
+        for suffix in [Some("ghbdtn "), None] {
+            let prefix = "до 🌳 ";
+            let edit = HiddenEdit::new(&format!("{prefix}ghbdtn после"), 0);
+            let end = prefix.encode_utf16().count() + 7;
+            let mut start = if suffix.is_some() { end } else { end - 7 };
+            edit.select(start, end);
+            let mut shift = false;
+            // Replay on the owned hidden EDIT without sending system input.
+            for input in replacement_input(suffix, "привет ").unwrap() {
+                let key = unsafe { input.Anonymous.ki };
+                let down = !key.dwFlags.contains(KEYEVENTF_KEYUP);
+                if key.wVk == VK_SHIFT {
+                    shift = down;
+                } else if down && key.wVk == VK_LEFT {
+                    assert!(shift);
+                    start -= 1;
+                    edit.select(start, end);
+                } else if down {
+                    assert!(!shift && key.dwFlags.contains(KEYEVENTF_UNICODE));
+                    unsafe {
+                        SendMessageW(edit.hwnd, WM_CHAR, Some(WPARAM(key.wScan as usize)), None);
+                    }
+                }
+            }
+            assert!(!shift);
+            edit.select(0, usize::MAX);
+            assert_eq!(
+                edit.read(uia, Trigger::Convert).unwrap().selection,
+                format!("{prefix}привет после")
+            );
+        }
+        for s in ["a\u{301}", "a\nb", "👨‍👦", "a\u{202e}b"] {
+            assert!(replacement_input(Some(s), "x").is_none());
+        }
+    });
+}
+
+#[test]
+fn interrupted_auto_edit_leaves_caret_ready_for_continued_typing() {
+    with_automation(|uia| {
+        for rich in [false, true] {
+            for prefix in ["", "Текст 🌳 "] {
+                let initial = format!("{prefix}ghbdtn");
+                let end = initial.encode_utf16().count();
+                let edit = HiddenEdit::create(&initial, 0, rich);
+                edit.select(end, end);
+                let range = edit.read(uia, Trigger::Input).unwrap();
+                let action = Action {
+                    delete: 6,
+                    insert: "привет".into(),
+                    ..Default::default()
+                };
+                // Invalidate the event as soon as the editor exposes a selection.
+                let valid = || unsafe {
+                    selected(&range.pattern)
+                        .unwrap()
+                        .Compare(&range.caret)
+                        .unwrap()
+                        .as_bool()
+                };
+                assert!(!range.commit(edit.hwnd, &action, valid, || true));
+                assert!(replace_native(edit.hwnd, "!"));
+                edit.select(0, usize::MAX);
+                assert_eq!(
+                    edit.read(uia, Trigger::Convert).unwrap().selection,
+                    format!("{initial}!")
+                );
+            }
+        }
+    });
 }
 
 #[test]

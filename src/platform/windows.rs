@@ -244,7 +244,8 @@ fn work(automation: &IUIAutomation2, receiver: Receiver<Notice>, runtime: &Runti
             {
                 snapshot.trigger = Trigger::Boundary;
             }
-            if event.trigger == Trigger::Boundary && !range.before.ends_with(' ') {
+            // Chromium represents a trailing typed space in contenteditable as NBSP.
+            if event.trigger == Trigger::Boundary && !range.before.ends_with([' ', '\u{a0}']) {
                 continue;
             }
         }

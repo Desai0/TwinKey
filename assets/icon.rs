@@ -7,28 +7,29 @@ fn segment(x: f32, y: f32, a: (f32, f32), b: (f32, f32)) -> f32 {
     (x - a.0 - t * u).hypot(y - a.1 - t * v)
 }
 fn arrow(x: f32, y: f32) -> f32 {
-    segment(x, y, (16., 24.), (47., 24.))
-        .min(segment(x, y, (47., 24.), (37., 14.)))
-        .min(segment(x, y, (47., 24.), (37., 34.)))
+    segment(x, y, (4., 8.), (20., 8.)).min(segment(x, y, (20., 8.), (16., 4.)))
 }
 fn raster(n: u32) -> Vec<u8> {
-    let mut raw = Vec::new();
-    let step = 64. / n as f32;
+    // Same 24-unit coordinates as the GPUI brand mark. Sample the glyph
+    // separately so diagonals remain crisp in the small notification icon.
+    let mut raw = Vec::with_capacity((n * n * 4) as usize);
+    let step = 24. / n as f32;
     for row in 0..n {
         for col in 0..n {
             let x = (col as f32 + 0.5) * step;
             let y = (row as f32 + 0.5) * step;
-            let corner = ((x - 32.).abs() - 16.)
-                .max(0.)
-                .hypot(((y - 32.).abs() - 16.).max(0.));
+            let dx = (x - 12.).abs();
+            let dy = (y - 12.).abs();
+            let edge = 11.5 - (dx.powi(5) + dy.powi(5)).powf(0.2);
             let coverage = |d: f32| (0.5 + d / step).clamp(0., 1.);
-            let alpha = coverage(15. - corner);
-            let top = coverage(2.85 - arrow(x, y));
-            let bottom = coverage(2.85 - arrow(64. - x, 64. - y));
-            let k = (x + y) / 128.;
-            let base = [255., 166. - k * 76., 77. - k * 59.];
-            for component in base {
-                raw.push((component * (1. - top - bottom) + 20. * top + 20. * bottom) as u8);
+            let alpha = coverage(edge);
+            let ink = coverage(1.2 - arrow(x, y).min(arrow(24. - x, 24. - y)));
+            let k = ((y - 0.5) / 23.).clamp(0., 1.);
+            let base = [80. - 57. * k, 122. - 56. * k, 255. - 14. * k];
+            let rim = coverage(0.23 - edge) * (1. - k) * 0.48;
+            let light = ink.max(rim);
+            for paper in base {
+                raw.push((paper * (1. - light) + 255. * light).round() as u8);
             }
             raw.push((alpha * 255.) as u8);
         }

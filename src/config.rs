@@ -25,6 +25,7 @@ pub enum Sound {
 #[serde(default)]
 pub struct Settings {
     pub enabled: bool,
+    pub dark_theme: bool,
     pub reduce_motion: bool,
     pub automatic: bool,
     pub instant: bool,
@@ -54,6 +55,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             enabled: false,
+            dark_theme: true,
             reduce_motion: false,
             automatic: true,
             instant: true,

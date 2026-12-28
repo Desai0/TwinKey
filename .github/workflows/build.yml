@@ -6,11 +6,11 @@ permissions:
   contents: read
 jobs:
   build:
-    timeout-minutes: 35
+    timeout-minutes: 50
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest]
+        os: [macos-15-intel, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -20,11 +20,18 @@ jobs:
         with:
           python-version: '3.12'
       - if: runner.os == 'macOS'
-        run: rustup target add x86_64-apple-darwin aarch64-apple-darwin
+        run: |
+          # GPUI compiles Metal shaders at build time.
+          if [ -d /Applications/Xcode_16.4.app ]; then
+            export DEVELOPER_DIR=/Applications/Xcode_16.4.app/Contents/Developer
+            echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
+          fi
+          xcrun --find metal
+          rustup target add x86_64-apple-darwin aarch64-apple-darwin
       - if: runner.os == 'Windows'
         run: cargo test --release --locked --lib
       - if: runner.os == 'macOS'
-        run: cargo test --release --locked --lib --target aarch64-apple-darwin
+        run: cargo test --release --locked --lib --target x86_64-apple-darwin
       - if: runner.os == 'macOS'
         run: cargo build --release --locked --target aarch64-apple-darwin --target x86_64-apple-darwin
       - if: runner.os == 'Windows'
