@@ -48,7 +48,18 @@ pub(super) fn starts_word(prefix: &str) -> bool {
         .is_some_and(|(key, _)| key.starts_with(prefix.as_bytes()))
 }
 
-pub(super) fn match_case(source: &str, to: &str) -> String {
+pub(super) fn personal_case(source: &str, to: &str, ru: Layout) -> String {
+    // When the rule is a direct layout conversion, replay the physical keys.
+    // Uppercase, mixed case and punctuation keys then match double Shift.
+    let converted = layout::manual(source, ru, layout::direction(source, ru));
+    if converted.to_lowercase() == to {
+        converted
+    } else {
+        match_case(source, to)
+    }
+}
+
+fn match_case(source: &str, to: &str) -> String {
     if source.chars().any(char::is_uppercase) && !source.chars().any(char::is_lowercase) {
         to.to_uppercase()
     } else if source.starts_with(char::is_uppercase) {
@@ -263,7 +274,7 @@ impl Engine {
             return skip();
         }
         if boundary && let Some(better) = cfg.replacements.get(&key) {
-            let fixed = match_case(word, better);
+            let fixed = personal_case(word, better, ru);
             let switch = layout::direction(word, ru) != layout::direction(&fixed, ru);
             return (
                 format!("{pre}{fixed}{post}"),

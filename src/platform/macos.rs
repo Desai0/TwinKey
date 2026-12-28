@@ -212,7 +212,7 @@ fn process(runtime: &Runtime, system: &AXUIElement, event: Notice) {
                 &mut stage,
             ) else {
                 if event.current(runtime)
-                    && matches!(event.trigger, Trigger::Boundary | Trigger::Convert)
+                    && (event.trigger == Trigger::Boundary || event.trigger.converts())
                 {
                     report(stage);
                 }

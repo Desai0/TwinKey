@@ -82,7 +82,19 @@ impl App {
     pub(super) fn bar(&mut self, ui: &mut Ui, r: Rect, cfg: &mut Settings, status: &Status) {
         let p = ui.painter();
         let top = r.top() + 37.;
-        let left = r.left() + 30.;
+        let left = r.left() + 23.;
+        let side = Rect::from_min_size(r.min, vec2(210., r.height()));
+        p.rect_filled(side, 0, Color32::from_rgb(21, 21, 24));
+        p.vline(side.right(), side.y_range(), Stroke::new(1., EDGE));
+        if self.page == 0 {
+            p.text(
+                pos2(r.left() + 250., top + 5.),
+                Align2::LEFT_CENTER,
+                "Проверка ввода",
+                display(26.),
+                INK,
+            );
+        }
         let drag = Rect::from_min_max(r.min + vec2(6., 6.), pos2(r.right() - 284., top + 24.));
         let res = ui.interact(drag, Id::new("move"), Sense::click_and_drag());
         if res.drag_started() {
@@ -204,63 +216,85 @@ impl App {
         }
     }
 
-    pub(super) fn dock(&mut self, ui: &mut Ui, r: Rect) {
-        let center = pos2(r.center().x, r.bottom() - 54.);
-        let rail = Rect::from_center_size(center, vec2(666., 56.));
+    pub(super) fn dock(&mut self, ui: &mut Ui, r: Rect, status: &Status) {
         let p = ui.painter();
-        p.rect_filled(
-            rail.translate(vec2(0., 3.)),
-            29,
-            Color32::from_black_alpha(65),
-        );
-        p.rect_filled(rail, 29, Color32::from_rgb(31, 31, 34));
-        p.rect_stroke(
-            rail,
-            29,
-            Stroke::new(1., Color32::from_rgb(51, 51, 55)),
-            StrokeKind::Inside,
-        );
-        let mut x = rail.left() + 5.;
-        let mut tabs = Vec::new();
+        let x = r.left() + 105.;
+        let at = |i: usize| pos2(x, r.top() + 115. + i as f32 * 49.);
+        let mut hover = Vec::new();
         for (i, label) in PAGES.iter().enumerate() {
-            let width = [129., 110., 133., 153., 131.][i];
-            let rect = Rect::from_center_size(pos2(x + width / 2., center.y), vec2(width, 46.));
-            x += width;
-            let res = hit(ui, rect, label, Id::new(("tab", i)));
+            let res = hit(
+                ui,
+                Rect::from_center_size(at(i), vec2(182., 43.)),
+                label,
+                Id::new(("tab", i)),
+            );
             if res.clicked() {
                 self.page = i;
                 self.notice.clear();
             }
-            tabs.push((rect, motion::hover(ui, &res)));
+            hover.push(motion::hover(ui, &res));
         }
-        let target = tabs[self.page].0;
-        let x = motion::blend(
-            ui.ctx(),
-            Id::new("tab-selector"),
-            target.center().x - center.x,
-            0.28,
-        );
-        let w = motion::blend(ui.ctx(), Id::new("tab-width"), target.width(), 0.28);
-        let selected = Rect::from_center_size(center + vec2(x, 0.), vec2(w, 46.));
-        p.rect_filled(selected, 23, Color32::from_rgb(57, 57, 61));
+        let y = motion::blend(ui.ctx(), Id::new("sidebar"), at(self.page).y, 0.24);
+        let active = Rect::from_center_size(pos2(x, y), vec2(182., 43.));
+        p.rect_filled(active, 11, Color32::from_rgb(47, 40, 36));
         p.rect_stroke(
-            selected,
-            23,
-            Stroke::new(1., Color32::from_white_alpha(21)),
+            active,
+            11,
+            Stroke::new(1., Color32::from_rgb(70, 52, 43)),
             StrokeKind::Inside,
         );
-        for (i, (rect, hover)) in tabs.iter().enumerate() {
-            let active = motion::blend(
+        for (i, label) in PAGES.iter().enumerate() {
+            let v = motion::blend(
                 ui.ctx(),
-                Id::new(("tab-tint", i)),
+                Id::new(("tabcolor", i)),
                 (self.page == i) as u8 as f32,
-                0.16,
+                0.19,
             );
-            let tint = mix(MUTED, INK, active.max(*hover));
-            let g = p.layout_no_wrap(PAGES[i].into(), bold(13.5), tint);
-            let c = rect.center() - vec2(g.size().x / 2. + 5., 0.);
-            art::icon(p, c, [1, 4, 2, 3, 15][i], mix(tint, ACCENT, active));
-            p.galley(c + vec2(19., -g.size().y / 2.), g, tint);
+            let col = mix(mix(MUTED, INK, hover[i]), ACCENT, v);
+            art::icon(p, at(i) - vec2(65., 0.), [1, 4, 2, 3, 15][i], col);
+            p.text(
+                at(i) - vec2(43. - hover[i] * 2., 0.),
+                Align2::LEFT_CENTER,
+                label,
+                bold(15.),
+                col,
+            );
         }
+        let bottom = r.bottom();
+        let c = status.counts;
+        let start = x - 78.;
+        p.hline(start..=x + 78., bottom - 200., Stroke::new(1., EDGE));
+        p.text(
+            pos2(start, bottom - 172.),
+            Align2::LEFT_CENTER,
+            "За сеанс",
+            bold(14.),
+            INK,
+        );
+        for (i, (label, n)) in [
+            ("Раскладка", c.layout),
+            ("Исправления", c.spelling),
+            ("Вручную", c.manual),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let y = bottom - 139. + 29. * i as f32;
+            p.text(
+                pos2(start, y),
+                Align2::LEFT_CENTER,
+                label,
+                FontId::proportional(13.),
+                MUTED,
+            );
+            p.text(pos2(x + 77., y), Align2::RIGHT_CENTER, n, bold(14.), INK);
+        }
+        p.text(
+            pos2(start, bottom - 31.),
+            Align2::LEFT_CENTER,
+            concat!("TwinKey   /   ", env!("CARGO_PKG_VERSION")),
+            FontId::proportional(12.),
+            Color32::from_gray(128),
+        );
     }
 }

@@ -75,7 +75,7 @@ impl Shifts {
             return Some(Trigger::Toggle);
         }
         if tap.is_some_and(|(prev, t)| t == original && ms.wrapping_sub(prev) <= 360) {
-            return Some(Trigger::Convert);
+            return Some(Trigger::DoubleShift);
         }
         // Immediate single tap avoids typing the next word in the old layout.
         // On double tap the core infers the target layout from the new word.
@@ -281,7 +281,7 @@ mod tests {
             s.shift(1, true, start + 20, here)
         };
         assert_eq!(tap(&mut shifts, u32::MAX - 60), Some(Trigger::Switch));
-        assert_eq!(tap(&mut shifts, 80), Some(Trigger::Convert));
+        assert_eq!(tap(&mut shifts, 80), Some(Trigger::DoubleShift));
         assert_eq!(tap(&mut shifts, 130), Some(Trigger::Switch));
         shifts.cancel();
         assert_eq!(tap(&mut shifts, 200), Some(Trigger::Switch));

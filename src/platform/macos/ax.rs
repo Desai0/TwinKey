@@ -217,7 +217,7 @@ impl<'a> Editor<'a> {
         *stage = "Не удалось определить позицию курсора";
         let range = selected_range(&field)?;
         let selected = range.length > 0;
-        if selected && (trigger != Trigger::Convert || range.length > MAX_SELECTION_UNITS) {
+        if selected && (!trigger.converts() || range.length > MAX_SELECTION_UNITS) {
             return None;
         }
         let requested = if selected {

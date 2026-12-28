@@ -254,10 +254,11 @@ impl eframe::App for App {
                     StrokeKind::Inside,
                 );
                 self.bar(ui, rect, &mut cfg, &status);
-                self.dock(ui, rect);
+                self.dock(ui, rect, &status);
                 let mut viewport = rect.shrink2(vec2(20., 0.));
-                viewport.min.y += 70.;
-                viewport.max.y -= 102.;
+                viewport.min.x += 210.;
+                viewport.min.y += 72.;
+                viewport.max.y -= 22.;
                 let (dx, alpha) = self.transition.transition(ctx, self.page);
                 if self.page == 0 {
                     viewport = viewport.shrink2(vec2(
@@ -274,7 +275,7 @@ impl eframe::App for App {
                         .id_salt(self.page)
                         .max_rect(viewport.translate(vec2(dx, 0.))),
                 );
-                body.set_clip_rect(rect.intersect(viewport.expand2(vec2(60., 2.))));
+                body.set_clip_rect(rect.intersect(viewport.expand2(vec2(12., 2.))));
                 body.set_opacity(alpha);
                 let warning = if !self.save_error.is_empty() {
                     Some(&self.save_error)
@@ -323,6 +324,13 @@ impl eframe::App for App {
                 for key in current.words.difference(&old.words) {
                     cfg.replacements.remove(key);
                     cfg.words.insert(key.clone());
+                }
+                for (key, value) in &current.replacements {
+                    if !old.replacements.contains_key(key) && !cfg.words.contains(key) {
+                        cfg.replacements
+                            .entry(key.clone())
+                            .or_insert_with(|| value.clone());
+                    }
                 }
                 if old.automatic == cfg.automatic {
                     cfg.automatic = current.automatic;

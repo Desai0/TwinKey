@@ -1,6 +1,8 @@
 use crate::config::{Settings, Sound};
 use crate::engine::{Engine, Rules};
 use crate::platform::{Action, Change, Layout, Snapshot, Trigger};
+use std::collections::{HashSet, hash_map::RandomState};
+use std::hash::BuildHasher;
 use std::sync::{
     Arc, Mutex, MutexGuard,
     atomic::{AtomicBool, Ordering},
@@ -28,6 +30,32 @@ struct Session {
     engine: Engine,
     status: Status,
     russian: Option<Layout>,
+    pending: HashSet<u64>,
+    salt: RandomState,
+}
+
+impl Session {
+    fn record_conversion(&mut self, rule: &(String, String)) {
+        let (key, value) = rule;
+        if !self.config.learning
+            || self.config.words.contains(key)
+            || self.config.replacements.contains_key(key)
+        {
+            return;
+        }
+        // One-off conversions stay in memory as session-specific fingerprints.
+        // Count only completed edits and keep the two directions independent.
+        let id = self.salt.hash_one(rule);
+        if self.pending.remove(&id) {
+            self.config.replacements.insert(key.clone(), value.clone());
+            self.status.revision += 1;
+        } else {
+            if self.pending.len() >= 4096 {
+                self.pending.clear();
+            }
+            self.pending.insert(id);
+        }
+    }
 }
 
 struct Shared {
@@ -52,6 +80,8 @@ impl Runtime {
                 engine: Engine::new(rules),
                 status: Status::default(),
                 russian: None,
+                pending: HashSet::new(),
+                salt: RandomState::new(),
             }),
             wake: Box::new(wake),
         }))
@@ -76,6 +106,7 @@ impl Runtime {
             session.engine.reset();
         } else {
             session.engine.forget();
+            session.pending.clear();
         }
         session.status.revision += 1;
         self.0
@@ -123,6 +154,7 @@ impl Runtime {
             config,
             status,
             russian,
+            ..
         } = &mut *session;
         let ru = russian.unwrap_or(if config.mac_keys {
             Layout::RuMac
@@ -152,6 +184,9 @@ impl Runtime {
             return;
         }
         session.engine.applied(action);
+        if let Some(rule) = &action.manual_rule {
+            session.record_conversion(rule);
+        }
         let sound = match action.change {
             Change::None => Sound::Silent,
             Change::Reject => {

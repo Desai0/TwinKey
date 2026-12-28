@@ -1,14 +1,28 @@
 [package]
 name = "twinkey"
-version = "0.5.3"
+version = "0.6.0"
 edition = "2024"
 rust-version = "1.90"
 description = "TwinKey — переключение русской и английской раскладки и коррекция набора"
 build = "build.rs"
+autobins = false
+default-run = "TwinKey"
 
 [[bin]]
 name = "TwinKey"
+path = "gpui/src/main.rs"
+
+[[bin]]
+name = "TwinKey-classic"
 path = "src/main.rs"
+required-features = ["classic"]
+
+[[example]]
+name = "gallery"
+required-features = ["classic"]
+
+[features]
+classic = ["dep:eframe","dep:egui_software_backend"]
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
@@ -19,7 +33,10 @@ fs2 = "0.4"
 fst = "0.4"
 ureq = { version = "3", default-features = false, features = ["native-tls"] }
 rfd = { version = "0.15", default-features = false }
-eframe = { version = "0.33.3", default-features = false, features = ["default_fonts", "glow"] }
+gpui = "=0.2.2"
+gpui-component = "=0.5.1"
+async-channel = "2"
+eframe = { optional = true, version = "0.33.3", default-features = false, features = ["default_fonts", "glow"] }
 tray-icon = { version = "0.21", default-features = false }
 semver = "1"
 sha2 = "0.10"
@@ -47,11 +64,15 @@ png = "0.18"
 fst = "0.4"
 winresource = "0.1"
 
+[dependencies.egui_software_backend]
+optional = true
+version = "=0.0.2"
+default-features = false
+features = ["std"]
 [dev-dependencies]
-egui_software_backend = { version = "=0.0.2", default-features = false, features = ["std"] }
 png = "0.18"
 
 [profile.release]
-opt-level = 2
+opt-level = 1
 strip = "symbols"
-codegen-units = 8
+codegen-units = 32

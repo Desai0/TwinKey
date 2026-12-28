@@ -75,7 +75,7 @@ impl Shifts {
             && app == pid
             && now.checked_sub(at)? <= 360
         {
-            return Some(Trigger::Convert);
+            return Some(Trigger::DoubleShift);
         }
         self.previous = Some((now, pid));
         Some(Trigger::Switch)
@@ -309,7 +309,7 @@ mod tests {
         assert_eq!(s.changed(1, DOWN | 2, 1, 5), None);
         assert_eq!(s.changed(1, 0, 40, 5), Some(Trigger::Switch));
         s.changed(2, DOWN | 4, 150, 5);
-        assert_eq!(s.changed(2, 0, 180, 5), Some(Trigger::Convert));
+        assert_eq!(s.changed(2, 0, 180, 5), Some(Trigger::DoubleShift));
         s.changed(1, DOWN, 210, 5);
         assert_eq!(s.changed(1, 0, 250, 5), Some(Trigger::Switch));
     }

@@ -43,8 +43,8 @@ fn launch() -> Result<(), Box<dyn std::error::Error>> {
         viewport: egui::ViewportBuilder::default()
             .with_title("TwinKey")
             .with_decorations(false)
-            .with_inner_size([904., 622.])
-            .with_min_inner_size([780., 540.])
+            .with_inner_size([1032., 670.])
+            .with_min_inner_size([930., 580.])
             .with_icon(egui::IconData {
                 width: 128,
                 height: 128,

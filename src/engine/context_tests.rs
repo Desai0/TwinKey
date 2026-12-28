@@ -493,3 +493,204 @@ fn retyping_a_partially_erased_replacement_is_local_and_does_not_switch() {
         assert!(learned.replacements.is_empty());
     }
 }
+
+#[test]
+fn two_confirmed_double_shifts_create_one_persistent_directional_rule() {
+    use crate::{config, runtime::Runtime};
+    let rules = Rules::bundled();
+    for ru in [Layout::Ru, Layout::RuMac] {
+        let cfg = Settings {
+            enabled: true,
+            mac_keys: ru == Layout::RuMac,
+            ..Default::default()
+        };
+        let rt = Runtime::new(cfg, rules.clone(), || {});
+        rt.russian_layout(ru);
+        let source = manual("аюграм", ru, ru);
+        let first = rt.plan(snapshot(
+            &format!("{source} "),
+            Layout::En,
+            Trigger::DoubleShift,
+        ));
+        assert_eq!(first.change, Change::Manual);
+        assert!(rt.settings().0.replacements.is_empty());
+        // A planned edit can be rejected by the editor; do not train on it.
+        let first = rt.plan(snapshot(
+            &format!("other {source} "),
+            Layout::En,
+            Trigger::DoubleShift,
+        ));
+        rt.applied(&first);
+        for (text, layout, trigger) in [
+            ("другое", ru, Trigger::DoubleShift),
+            ("аюграм", ru, Trigger::DoubleShift),
+            (source.as_str(), Layout::En, Trigger::Convert),
+        ] {
+            let action = rt.plan(snapshot(text, layout, trigger));
+            rt.applied(&action);
+        }
+        assert_eq!(rt.settings().1, 0);
+        let selected = source.to_uppercase();
+        let second = rt.plan(Snapshot {
+            selection: &selected,
+            ..snapshot("", Layout::En, Trigger::DoubleShift)
+        });
+        assert_eq!(second.change, Change::Manual);
+        rt.applied(&second);
+        let (cfg, rev) = rt.settings();
+        assert_eq!(rev, 1);
+        assert_eq!(cfg.replacements.len(), 1);
+        let tmp = tempfile::tempdir().unwrap();
+        config::save(tmp.path(), &cfg).unwrap();
+        let fresh = Runtime::new(
+            config::read_settings(tmp.path()).unwrap(),
+            rules.clone(),
+            || {},
+        );
+        let third = fresh.plan(snapshot(
+            &format!("{selected} "),
+            Layout::En,
+            Trigger::Boundary,
+        ));
+        assert_eq!(third.change, Change::Auto);
+        assert_eq!(third.layout, Some(ru));
+        assert_eq!(third.insert, second.insert + " ");
+        fresh.applied(&third);
+        let undo = fresh.plan(snapshot(&third.insert, ru, Trigger::Reject));
+        assert_eq!(undo.change, Change::Reject);
+        fresh.applied(&undo);
+        assert!(fresh.settings().0.replacements.is_empty());
+        assert!(fresh.settings().0.words.contains(&source));
+    }
+}
+
+#[test]
+fn double_shift_respects_user_rules_and_learning_preferences() {
+    use crate::runtime::Runtime;
+    let mut cfg = Settings {
+        enabled: true,
+        ..Default::default()
+    };
+    cfg.words.insert("foo".into());
+    cfg.replacements.insert("bar".into(), "choice".into());
+    let rt = Runtime::new(cfg.clone(), Rules::bundled(), || {});
+    let convert = |before, selection| {
+        let action = rt.plan(Snapshot {
+            selection,
+            ..snapshot(before, Layout::En, Trigger::DoubleShift)
+        });
+        assert_eq!(action.change, Change::Manual);
+        rt.applied(&action);
+    };
+    for _ in 0..2 {
+        convert("foo", "");
+        convert("bar", "");
+        convert("", "several words");
+        convert("name@example.com", "");
+        convert("abc123", "");
+    }
+    assert_eq!(rt.settings().0, cfg);
+    convert("test", "");
+    rt.update(|s| s.learning = false);
+    convert("test", "");
+    convert("test", "");
+    rt.update(|s| s.learning = true);
+    convert("test", "");
+    assert_eq!(rt.settings().0, cfg);
+    convert("test", "");
+    assert_eq!(rt.settings().0.replacements.len(), 2);
+}
+
+#[test]
+fn undoing_auto_corrections_by_double_shift_does_not_train_reverse_rules() {
+    use crate::runtime::Runtime;
+    let rt = Runtime::new(
+        Settings {
+            enabled: true,
+            ..Default::default()
+        },
+        Rules::bundled(),
+        || {},
+    );
+    for raw in ["ghbdtn ", "Ghbdtn "] {
+        let auto = rt.plan(snapshot(raw, Layout::En, Trigger::Boundary));
+        assert_eq!(auto.change, Change::Auto);
+        rt.applied(&auto);
+        let undo = rt.plan(snapshot(&auto.insert, Layout::Ru, Trigger::DoubleShift));
+        assert_eq!(undo.change, Change::Undo);
+        rt.applied(&undo);
+        rt.update(|_| {});
+    }
+    assert!(rt.settings().0.replacements.is_empty());
+}
+
+#[test]
+fn symbol_pairs_convert_on_the_first_double_tap_even_after_the_single_tap_switch() {
+    let rules = Rules::bundled();
+    for ru in [Layout::Ru, Layout::RuMac] {
+        let cfg = Settings {
+            mac_keys: ru == Layout::RuMac,
+            ..Default::default()
+        };
+        for (raw, expected, from, to) in [
+            ("@@", "\"\"", Layout::En, ru),
+            ("\"\"", "@@", ru, Layout::En),
+            ("##", "№№", Layout::En, ru),
+        ] {
+            for switched in [false, true] {
+                let mut e = Engine::new(rules.clone());
+                let layout = if switched {
+                    let tap = e.plan(snapshot("", from, Trigger::Switch), &cfg, ru).0;
+                    e.applied(&tap);
+                    tap.layout.unwrap()
+                } else {
+                    from
+                };
+                let before = format!("💬 {raw} ");
+                let a = e
+                    .plan(snapshot(&before, layout, Trigger::DoubleShift), &cfg, ru)
+                    .0;
+                assert_eq!(a.change, Change::Manual, "{raw} in {layout:?}");
+                assert_eq!(a.insert, format!("{expected} "));
+                assert_eq!(a.delete, raw.chars().count() + 1);
+                assert_eq!(a.layout, Some(to));
+                assert!(a.manual_rule.is_none());
+            }
+        }
+    }
+}
+
+#[test]
+fn manual_conversion_preserves_quote_boundaries_and_learns_only_the_contents() {
+    let mut e = Engine::new(Rules::bundled());
+    let cfg = Settings::default();
+    for (typed, expected, layout) in [
+        ("ghbdtn", "привет", Layout::En),
+        ("руддщ", "hello", Layout::Ru),
+    ] {
+        for (left, right) in [("\"", "\""), ("«", "»"), ("“", "”"), ("„", "“")] {
+            let prefix = format!("💬 имя={left}");
+            let before = format!("{prefix}{typed}");
+            let a = e
+                .plan(
+                    snapshot(&before, layout, Trigger::DoubleShift),
+                    &cfg,
+                    Layout::Ru,
+                )
+                .0;
+            assert_eq!(a.delete, typed.chars().count());
+            assert_eq!(a.insert, expected);
+            assert_eq!(a.manual_rule, Some((typed.into(), expected.into())));
+            let closed = format!("{left}{typed}{right}");
+            assert_eq!(
+                manual(&closed, Layout::Ru, layout),
+                format!("{left}{expected}{right}")
+            );
+        }
+    }
+    assert_eq!(
+        manual("\"ghbdtn vbh\"", Layout::Ru, Layout::En),
+        "\"привет мир\""
+    );
+    assert_eq!(manual("'nj", Layout::Ru, Layout::En), "это");
+}

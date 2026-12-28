@@ -375,7 +375,31 @@ impl App {
         let (r, _) = ui.allocate_exact_size(size, Sense::hover());
         let center = r.center();
         let pitch = ((size.x - 52.) / 14.5).min(size.y * 0.124).min(60.);
-        let y = r.top() + size.y * 0.19;
+        let y = r.top() + size.y * 0.154;
+        let preview = Rect::from_min_max(
+            r.min + vec2(18., 10.),
+            pos2(r.right() - 18., r.top() + size.y * 0.30),
+        );
+        let p = ui.painter();
+        p.rect_filled(preview, 20, Color32::from_rgb(34, 34, 39));
+        p.rect_stroke(
+            preview,
+            20,
+            Stroke::new(1., Color32::from_white_alpha(21)),
+            StrokeKind::Inside,
+        );
+        let a = motion::blend(
+            ui.ctx(),
+            Id::new("preview-hot"),
+            ui.rect_contains_pointer(preview) as u8 as f32,
+            0.24,
+        );
+        p.rect_stroke(
+            preview,
+            20,
+            Stroke::new(1., ACCENT.gamma_multiply(a * 0.55)),
+            StrokeKind::Inside,
+        );
         let mut full = self.preview.preview(&self.sample, cfg);
         let font = if self.sample.chars().count().max(full.chars().count()) > 13 {
             21.
@@ -507,7 +531,7 @@ impl App {
             self.copied = None;
         }
         let out = a + vec2(45., 0.);
-        let mut job = text::LayoutJob::simple(full.clone(), bold(font), INK, room);
+        let mut job = text::LayoutJob::simple(full.clone(), bold(font), ACCENT, room);
         job.wrap.max_rows = 1;
         job.wrap.break_anywhere = true;
         let g = p.layout_job(job);
@@ -557,14 +581,19 @@ impl App {
             FontId::proportional(13.),
             MUTED,
         );
-        let deck_center = pos2(center.x, r.top() + size.y * 0.567);
+        let deck_center = pos2(center.x, r.top() + size.y * 0.571);
         if self
             .keyboard
             .draw(ui, deck_center, pitch, &mut self.sample, &action)
         {
             self.copied = None;
         }
-        let width = (pitch * 13.8).clamp(620., 695.);
+        let width = (size.x - 52.).min(742.);
+        p.hline(
+            r.left() + 20. ..=r.right() - 20.,
+            r.bottom() - size.y * 0.157,
+            Stroke::new(1., Color32::from_white_alpha(28)),
+        );
         let mut x = center.x - width * 0.5;
         let y = r.bottom() - size.y * 0.085;
         for (f, label, tip, value) in [

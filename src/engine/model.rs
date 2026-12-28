@@ -521,7 +521,7 @@ impl Engine {
                     if !boundary {
                         return (raw, raw.to_owned(), Change::None);
                     }
-                    let out = super::words::match_case(raw, value);
+                    let out = super::words::personal_case(raw, value, ru);
                     let kind = if layout::direction(raw, ru) != layout::direction(&out, ru) {
                         Change::Auto
                     } else {

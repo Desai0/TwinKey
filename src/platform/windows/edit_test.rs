@@ -272,3 +272,117 @@ fn focused_word_correction_and_manual_undo_round_trip_through_native_edit() {
         }
     });
 }
+
+#[test]
+fn two_manual_word_edits_teach_the_next_native_editor() {
+    use crate::{
+        config::Settings,
+        engine::{Rules, manual},
+        platform::{Change, Layout, Runtime, Snapshot},
+    };
+    with_automation(|uia| {
+        let runtime = Runtime::new(
+            Settings {
+                enabled: true,
+                ..Default::default()
+            },
+            Rules::bundled(),
+            || {},
+        );
+        let mut identity = Identity::default();
+        for (i, (text, trigger)) in [
+            ("florp! ", Trigger::DoubleShift),
+            ("florp", Trigger::DoubleShift),
+            ("Florp ", Trigger::Boundary),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let edit = HiddenEdit::create(text, 0, i == 1);
+            let end = text.encode_utf16().count();
+            edit.select(if i == 1 { 0 } else { end }, end);
+            let range = edit.read(uia, trigger).unwrap();
+            let action = runtime.plan(Snapshot {
+                app: "test.exe",
+                layout: Layout::En,
+                trigger,
+                focus: identity.identify(uia, &range),
+                before: &range.before,
+                selection: &range.selection,
+            });
+            assert_eq!(
+                action.change,
+                if i == 2 { Change::Auto } else { Change::Manual }
+            );
+            assert!(range.commit(edit.hwnd, &action, || true, || true));
+            runtime.applied(&action);
+            edit.select(0, usize::MAX);
+            assert_eq!(
+                edit.read(uia, Trigger::Convert).unwrap().selection,
+                manual(text, Layout::Ru, Layout::En)
+            );
+            assert_eq!(runtime.settings().0.replacements.len(), usize::from(i > 0));
+        }
+    });
+}
+
+#[test]
+fn double_shift_in_native_edit_uses_one_gesture_and_keeps_both_quotes() {
+    use crate::{
+        config::Settings,
+        engine::Rules,
+        platform::{Change, Layout, Runtime, Snapshot},
+    };
+    with_automation(|uia| {
+        let rules = Rules::bundled();
+        for rich in [false, true] {
+            let runtime = Runtime::new(
+                Settings {
+                    enabled: true,
+                    ..Default::default()
+                },
+                rules.clone(),
+                || {},
+            );
+            let edit = HiddenEdit::create("💬 @@", 0, rich);
+            let mut identity = Identity::default();
+            let mut double_shift = |layout| {
+                let range = edit.read(uia, Trigger::DoubleShift).unwrap();
+                let mut s = Snapshot {
+                    app: "test.exe",
+                    layout,
+                    trigger: Trigger::Switch,
+                    focus: identity.identify(uia, &range),
+                    before: &range.before,
+                    selection: &range.selection,
+                };
+                let first = runtime.plan(s);
+                runtime.applied(&first);
+                s.layout = first.layout.unwrap();
+                s.trigger = Trigger::DoubleShift;
+                let action = runtime.plan(s);
+                assert_eq!(action.change, Change::Manual);
+                assert!(range.commit(edit.hwnd, &action, || true, || true));
+                runtime.applied(&action);
+            };
+            let end = "💬 @@".encode_utf16().count();
+            edit.select(end, end);
+            double_shift(Layout::En);
+            edit.select(0, usize::MAX);
+            assert_eq!(
+                edit.read(uia, Trigger::Convert).unwrap().selection,
+                "💬 \"\""
+            );
+            edit.select(end - 1, end - 1);
+            assert!(replace_native(edit.hwnd, "ghbdtn"));
+            double_shift(Layout::En);
+            let caret = edit.read(uia, Trigger::DoubleShift).unwrap();
+            assert_eq!(caret.before, "💬 \"привет");
+            edit.select(0, usize::MAX);
+            assert_eq!(
+                edit.read(uia, Trigger::Convert).unwrap().selection,
+                "💬 \"привет\""
+            );
+        }
+    });
+}

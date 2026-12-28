@@ -153,7 +153,7 @@ impl Range {
             let mut selection = String::new();
             let mut before = String::new();
             if caret.CompareEndpoints(START, &caret, END).ok()? != 0 {
-                if trigger != Trigger::Convert {
+                if !trigger.converts() {
                     return None;
                 }
                 selection = bounded_text(&caret, MAX_SELECTION)?;
@@ -161,7 +161,7 @@ impl Range {
                     return None;
                 }
             } else {
-                if trigger != Trigger::Convert {
+                if !trigger.converts() {
                     // A single character of lookahead prevents rewriting only
                     // the prefix of a word during insertion in the middle.
                     let next = caret.Clone().ok()?;

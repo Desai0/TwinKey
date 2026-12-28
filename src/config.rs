@@ -177,7 +177,7 @@ impl Settings {
         match trigger {
             Trigger::Switch => self.single,
             Trigger::Reject => self.escape && mode == Mode::Allow,
-            Trigger::Convert => self.double,
+            Trigger::Convert | Trigger::DoubleShift => self.double,
             Trigger::Toggle => self.chord,
             Trigger::Erase => mode == Mode::Allow && self.automatic && self.learning,
             Trigger::Input => {

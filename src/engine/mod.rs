@@ -101,7 +101,8 @@ impl Engine {
         if matches!(
             action.change,
             Change::Auto | Change::Typo | Change::Undo | Change::Reject
-        ) {
+        ) || action.manual_rule.is_some()
+        {
             self.last = Some(LastEdit {
                 focus: action.focus,
                 original: action.original.trim_end().to_owned(),
@@ -110,7 +111,10 @@ impl Engine {
                 time: Instant::now(),
                 erased: false,
                 anchor: action.anchor,
-                suppressed: matches!(action.change, Change::Undo | Change::Reject),
+                suppressed: matches!(
+                    action.change,
+                    Change::Undo | Change::Reject | Change::Manual
+                ),
             });
         }
     }
@@ -139,7 +143,10 @@ impl Engine {
         russian: Layout,
     ) -> (Action, Option<String>) {
         let mut learned = None;
-        let action = self.decide(s, cfg, russian, &mut learned);
+        let mut action = self.decide(s, cfg, russian, &mut learned);
+        if action.change == Change::Manual {
+            action.focus = s.focus;
+        }
         (action, learned)
     }
 
@@ -166,12 +173,13 @@ impl Engine {
                 ..skip
             };
         }
+        let learn_manual = s.trigger == Trigger::DoubleShift && cfg.learning;
         if !s.selection.is_empty() {
-            if s.trigger != Trigger::Convert {
+            if !s.trigger.converts() {
                 return skip;
             }
             let out = manual(s.selection, ru, s.layout);
-            return manual_edit(s.selection, out, ru);
+            return manual_edit(s.selection, out, ru, learn_manual);
         }
         let text = s.before.trim_end_matches([' ', '\t', '\u{a0}']);
         let tail = &s.before[text.len()..];
@@ -195,7 +203,7 @@ impl Engine {
                     .strip_suffix(&edit.corrected)
                     .is_some_and(|head| head.is_empty() || head.ends_with(char::is_whitespace))
             {
-                if matches!(s.trigger, Trigger::Convert | Trigger::Reject) && !edit.suppressed {
+                if (s.trigger.converts() || s.trigger == Trigger::Reject) && !edit.suppressed {
                     let original = edit.original.clone();
                     return Action {
                         change: if s.trigger == Trigger::Reject {
@@ -210,13 +218,14 @@ impl Engine {
                         layout: Some(edit.source),
                         original: edit.corrected.clone(),
                         anchor: edit.anchor,
+                        manual_rule: None,
                     };
                 }
-                if s.trigger != Trigger::Convert {
+                if !s.trigger.converts() {
                     return skip;
                 }
             }
-            if edit.erased && cfg.learning && s.trigger != Trigger::Convert {
+            if edit.erased && cfg.learning && !s.trigger.converts() {
                 let from = edit.original.to_lowercase();
                 // Match the position before the original edit, not an
                 // unrelated later word that happens to share its prefix.
@@ -242,11 +251,13 @@ impl Engine {
         if word.is_empty() || matches!(s.trigger, Trigger::Erase | Trigger::Toggle) {
             return skip;
         }
-        if s.trigger == Trigger::Convert {
+        if s.trigger.converts() {
+            let word = layout::manual_span(word);
             return manual_edit(
                 &format!("{word}{tail}"),
                 manual(word, ru, s.layout) + tail,
                 ru,
+                learn_manual,
             );
         }
         if !cfg.automatic || word.chars().count() > 48 || tail.chars().count() > 1 {
@@ -293,6 +304,7 @@ impl Engine {
             layout: (kind == Change::Auto && new_layout != Layout::Other).then_some(new_layout),
             original: original.to_owned(),
             anchor: text.strip_suffix(original).map(anchor),
+            manual_rule: None,
             previous: s.layout,
             change: kind,
             focus: s.focus,
@@ -321,12 +333,54 @@ impl Engine {
     }
 }
 
-fn manual_edit(word: &str, out: String, ru: Layout) -> Action {
+// A layout typo may contain punctuation keys that produce Russian letters.
+// Require a single word on at least one side and skip arbitrary selections.
+fn manual_rule(from: &str, to: &str) -> Option<(String, String)> {
+    let (mut from, mut to) = (from.trim(), to.trim());
+    if from.is_empty()
+        || from.len() > 192
+        || from.chars().count() > 48
+        || from.contains(char::is_whitespace)
+    {
+        return None;
+    }
+    // Strip surrounding punctuation only when it survived the conversion.
+    // A period inside a mistyped Russian word may itself stand for a letter.
+    while let Some(c) = from.chars().next()
+        && !c.is_alphanumeric()
+        && to.starts_with(c)
+    {
+        from = &from[c.len_utf8()..];
+        to = &to[c.len_utf8()..];
+    }
+    while let Some(c) = from.chars().next_back()
+        && !c.is_alphanumeric()
+        && to.ends_with(c)
+    {
+        from = &from[..from.len() - c.len_utf8()];
+        to = &to[..to.len() - c.len_utf8()];
+    }
+    if from.is_empty() || to.is_empty() {
+        return None;
+    }
+    let plain =
+        |word: &str| word.chars().all(layout::cyr) || word.chars().all(|c| c.is_ascii_alphabetic());
+    if !plain(from) && !plain(to) {
+        return None;
+    }
+    Some((from.to_lowercase(), to.to_lowercase()))
+}
+
+fn manual_edit(word: &str, out: String, ru: Layout, learn: bool) -> Action {
     if word == out {
         return Action::default();
     }
-    let layout = layout::direction(&out, ru);
+    let layout = match layout::direction(&out, ru) {
+        Layout::Other => layout::opposite(layout::symbol_source(word, ru), ru),
+        layout => layout,
+    };
     Action {
+        manual_rule: if learn { manual_rule(word, &out) } else { None },
         insert: out,
         delete: word.chars().count(),
         layout: (layout != Layout::Other).then_some(layout),

@@ -29,7 +29,14 @@ pub enum Trigger {
     Reject,
     Switch,
     Convert,
+    DoubleShift,
     Toggle,
+}
+
+impl Trigger {
+    pub(crate) fn converts(self) -> bool {
+        matches!(self, Self::Convert | Self::DoubleShift)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -66,6 +73,7 @@ pub struct Action {
     pub(crate) focus: u64,
     pub(crate) previous: Layout,
     pub(crate) anchor: Option<u64>,
+    pub(crate) manual_rule: Option<(String, String)>,
 }
 impl Action {
     pub fn is_empty(&self) -> bool {
