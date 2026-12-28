@@ -45,9 +45,7 @@ def mac(work):
     exe = contents / "MacOS" / NAME
     exe.write_bytes(universal())
     exe.chmod(0o755)
-    icon = max(TARGET.glob("aarch64-apple-darwin/release/build/twinkey-*/out/twinkey.icns"),
-               key=lambda p: p.stat().st_mtime)
-    shutil.copyfile(icon, resources / "TwinKey.icns")
+    shutil.copyfile(ROOT / "assets/TwinKey.icns", resources / "TwinKey.icns")
     notices(resources)
     info = dict(CFBundleName=NAME, CFBundleDisplayName=NAME, CFBundleExecutable=NAME,
                 CFBundleIdentifier="app.twinkey.switcher", CFBundlePackageType="APPL",
