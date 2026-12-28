@@ -7,6 +7,65 @@ use tray_icon::{
 };
 use twinkey::config::Settings;
 
+/// Wake the root window directly. A hidden Win32 window may never receive
+/// the redraw that egui needs to process its queued Visible(true) command.
+#[derive(Clone, Copy)]
+pub struct WindowWake {
+    #[cfg(windows)]
+    handle: isize,
+}
+
+impl WindowWake {
+    pub fn new(_cc: &eframe::CreationContext<'_>) -> Self {
+        #[cfg(windows)]
+        {
+            use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+            let handle = match _cc.window_handle().map(|w| w.as_raw()) {
+                Ok(RawWindowHandle::Win32(w)) => w.hwnd.get(),
+                _ => 0,
+            };
+            Self { handle }
+        }
+        #[cfg(not(windows))]
+        Self {}
+    }
+
+    pub fn request(self, ctx: &Context, open: bool) {
+        #[cfg(windows)]
+        if self.handle != 0 {
+            use windows::Win32::{
+                Foundation::{HWND, LPARAM, WPARAM},
+                UI::WindowsAndMessaging::{
+                    GetWindowThreadProcessId, IsIconic, IsWindowVisible, PostMessageW, SW_RESTORE,
+                    SW_SHOW, ShowWindowAsync, WM_PAINT,
+                },
+            };
+            let hwnd = HWND(self.handle as _);
+            // Tray callbacks and the second-instance watcher may run off
+            // the UI thread. Only queue work for our own still-live window.
+            unsafe {
+                let mut pid = 0;
+                GetWindowThreadProcessId(hwnd, Some(&mut pid));
+                if pid == std::process::id() {
+                    let hidden = !IsWindowVisible(hwnd).as_bool();
+                    let minimized = IsIconic(hwnd).as_bool();
+                    if open && (hidden || minimized) {
+                        let _ = ShowWindowAsync(hwnd, if minimized { SW_RESTORE } else { SW_SHOW });
+                    }
+                    if hidden || minimized {
+                        let _ = PostMessageW(Some(hwnd), WM_PAINT, WPARAM(0), LPARAM(0));
+                    }
+                }
+            }
+        }
+        if open {
+            show(ctx);
+        } else {
+            ctx.request_repaint();
+        }
+    }
+}
+
 pub struct Tray {
     icon: TrayIcon,
     power: CheckMenuItem,
@@ -24,6 +83,7 @@ impl Tray {
     pub fn new(
         ctx: &Context,
         dir: &Path,
+        window: WindowWake,
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         let menu = Menu::new();
         let open = MenuItem::with_id("open", "Открыть TwinKey", true, None);
@@ -51,10 +111,7 @@ impl Tray {
             let ctx = ctx.clone();
             move |m: &str| {
                 if send.send(m.to_owned()).is_ok() {
-                    if matches!(m, "open" | "words") {
-                        show(&ctx);
-                    }
-                    ctx.request_repaint();
+                    window.request(&ctx, matches!(m, "open" | "words"));
                 }
             }
         };

@@ -59,9 +59,12 @@ fn launch() -> Result<(), Box<dyn std::error::Error>> {
         native,
         Box::new(move |cc| {
             let ctx = cc.egui_ctx.clone();
+            let window = tray::WindowWake::new(cc);
             let wake = ctx.clone();
-            let rt = Runtime::new(settings, rules.clone(), move || wake.request_repaint());
-            let tray = tray::Tray::new(&ctx, &dir)?;
+            let rt = Runtime::new(settings, rules.clone(), move || {
+                window.request(&wake, false)
+            });
+            let tray = tray::Tray::new(&ctx, &dir, window)?;
             let app = ui::App::new(ctx, rt.clone(), rules, dir, tray, background);
             if let Err(e) = platform::start(rt.clone()) {
                 rt.problem(&e);
